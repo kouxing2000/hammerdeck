@@ -368,8 +368,10 @@ return {
             }
             fake.frontmost, fake.frontmostId = "A", "com.a"
             fake.windowFrameSets = {}
+            local quiet = #fake.alerts
             assert(registry.runAction("window_snap", "spread_app"))
             local by = setsById()
+            ok(#fake.alerts == quiet, "spread this app: 484x784 tiles are not crowded, so no alert")
             local function is(f, x, y, w, h)
                 return f ~= nil and f.x == x and f.y == y and f.w == w and f.h == h
             end
@@ -414,6 +416,60 @@ return {
                 "spread this app: a lone window on its display keeps its relative spot")
             ok(is(by[91], 8, 8, 484, 784) and is(by[92], 508, 8, 484, 784),
                 "spread this app: the two that stay still tile their display")
+
+            -- crowded: six windows make 3 per display, a 3x1 grid of 317-wide tiles,
+            -- under the 480-wide floor. The spread runs, then the alert names the
+            -- display's count and Window Rewind's LIVE undo key: the default, a
+            -- rebound key, and no key at all once Rewind is off.
+            local function six()
+                local wins = {}
+                for i = 1, 6 do
+                    wins[i] = { id = 60 + i, wid = 600 + i, x = 50 * i, y = 40 * i, w = 200, h = 150,
+                                bundleID = "com.a", appName = "A" }
+                end
+                return wins
+            end
+            local function spreadCrowded()
+                fake.windows, fake.windowFrameSets = six(), {}
+                local n = #fake.alerts
+                assert(registry.runAction("window_snap", "spread_app"))
+                return #fake.windowFrameSets, #fake.alerts == n + 1 and fake.alerts[#fake.alerts] or nil
+            end
+            registry.register(require("features.window_rewind"))
+            registry.setEnabled("window_rewind", true)
+            local wrote, said = spreadCrowded()
+            ok(wrote == 6 and said == "Tight fit: 3 windows on one display. ⌃⌥⌘Z undoes it.",
+                "crowded spread: still spreads, then names the count and Rewind's undo key")
+            ok(registry.setTrigger("window_rewind", "undo",
+                { type = "hotkey", mods = { "ctrl", "shift" }, key = "u" }), "rebind Rewind's undo")
+            wrote, said = spreadCrowded()
+            ok(said == "Tight fit: 3 windows on one display. ⌃⇧U undoes it.",
+                "crowded spread: the alert follows a rebound undo key")
+            registry.clearTrigger("window_rewind", "undo")
+
+            -- the undo the alert promises takes back the WHOLE spread, even when the
+            -- batch straddles a second (Rewind groups writes by whole-second gaps)
+            local setFrame, writes = fake.adapter.setWindowFrame, 0
+            fake.adapter.setWindowFrame = function(id, f)
+                writes = writes + 1
+                if writes == 4 then fake.clockOffset = fake.clockOffset + 2 end
+                return setFrame(id, f)
+            end
+            wrote = spreadCrowded()
+            fake.adapter.setWindowFrame = setFrame
+            local start = six()
+            fake.windowFrameSets = {}
+            assert(registry.runAction("window_rewind", "undo"))
+            local back = 0
+            for i, w in ipairs(fake.windows) do
+                if w.x == start[i].x and w.y == start[i].y and w.w == start[i].w then back = back + 1 end
+            end
+            ok(wrote == 6 and writes == 6 and back == 6,
+                "crowded spread: one undo restores all six windows across a second boundary")
+            registry.setEnabled("window_rewind", false)
+            wrote, said = spreadCrowded()
+            ok(wrote == 6 and said == "Tight fit: 3 windows on one display.",
+                "crowded spread: with Window Rewind off, the alert promises no undo")
 
             -- a frontmost app with one window: alert, nothing moves
             fake.frontmost, fake.frontmostId = "B", "com.b"
@@ -463,13 +519,34 @@ return {
             fake.windowPickers[#fake.windowPickers].cancel()
             ok(#fake.windowFrameSets == 0 and #fake.frontedApps == 0, "spread apps: cancel moves and fronts nothing")
 
-            -- one display: alert, no picker
+            -- one display: nowhere to move, so the app's windows tile side by side in
+            -- place -- 41 nearer the left slot, 42 the right -- and C is untouched
             fake.screenList = { { x = 0, y = 0, w = 1000, h = 800 } }
-            nPickers, before = #fake.windowPickers, #fake.alerts
-            assert(registry.runAction("window_snap", "spread_apps"))
+            fake.windows = {
+                { id = 41, x = 100, y = 100, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 42, x = 200, y = 140, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 43, x = 300, y = 180, w = 200, h = 150, bundleID = "com.c", appName = "C" },
+            }
+            fake.frontmost, fake.frontmostId = "A", "com.a"
+            fake.windowFrameSets, fake.frontedApps = {}, {}
+            before = #fake.alerts
             assert(registry.runAction("window_snap", "spread_app"))
-            ok(#fake.windowPickers == nPickers and #fake.alerts == before + 2 and #fake.windowFrameSets == 0,
-                "spread with one display alerts, opens no picker, moves nothing")
+            by = setsById()
+            ok(#fake.windowFrameSets == 2 and is(by[41], 8, 8, 484, 784) and is(by[42], 508, 8, 484, 784)
+                and #fake.alerts == before and #fake.frontedApps == 1,
+                "spread with one display tiles the app in place, no alert, and fronts it")
+            for _, w in ipairs(fake.windows) do
+                local s = by[w.id]
+                if s then w.x, w.y, w.w, w.h = s.x, s.y, s.w, s.h end
+            end
+            fake.windowFrameSets = {}
+            assert(registry.runAction("window_snap", "spread_app"))
+            ok(#fake.windowFrameSets == 0 and fake.alerts[#fake.alerts] == "Already side by side",
+                "spread with one display: pressing again says it is already side by side")
+            nPickers = #fake.windowPickers
+            assert(registry.runAction("window_snap", "spread_apps"))
+            ok(#fake.windowPickers == nPickers + 1, "spread apps with one display opens the picker")
+            fake.windowPickers[#fake.windowPickers].cancel()
 
             fake.windows, fake.frontmost, fake.frontmostId = {}, nil, ""
         end

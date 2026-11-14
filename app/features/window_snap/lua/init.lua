@@ -5,7 +5,7 @@
 -- maximize <-> centered 75%, throw to the next/previous screen with
 -- proportional rescaling + the mouse pointer carried along, swap ALL
 -- windows between the two displays, and spread an app's windows over every
--- display.
+-- display (side by side in place when there is only one).
 --
 -- MULTI-ACTION feature: each arrangement is its own independently rebindable
 -- action (the donor's seven hotkeys). Fullscreen windows are taken out of
@@ -309,7 +309,7 @@ local function arranger(ctx)
     end
 
     -- SPREAD an app's windows across every display, then lay each display's share
-    -- out at a similar size: windows.spreadPlan picks the fewest windows to change
+    -- out at a similar size (with one display, only the tiling happens): windows.spreadPlan picks the fewest windows to change
     -- display, moveToScreen keeps each one's relative spot, and every display
     -- holding two or more of the app's windows tiles them in an even grid (Window
     -- Deck's tileSlots + assignNearest, so each window takes the slot nearest where
@@ -379,6 +379,11 @@ local function arranger(ctx)
     -- minimum land a few points off the slot; an exact compare would rewrite them
     -- on every press and never say "Already spread".
     local SPREAD_SETTLED = 16
+    -- A tile smaller than this (points) makes a crowded spread: about where an
+    -- editor or a browser stops being usable. The spread still runs; the alert
+    -- says so and names the undo key. By size, not count, so a big display
+    -- holding many windows stays quiet.
+    local SPREAD_TIGHT_W, SPREAD_TIGHT_H = 480, 360
 
     -- Where every picked window ends up. Each app's display changes are planned
     -- ON ITS OWN (see above), but each display then tiles the UNION of the picked
@@ -390,7 +395,9 @@ local function arranger(ctx)
     ---@param frames ScreenFrame[]
     ---@param groups WindowInfo[][] one list per app, front-to-back
     ---@return {w:WindowInfo, at:{x:number,y:number,w:number,h:number}, on:integer}[] placed
-    ---@return SpreadMove[][] plans per app, string[] grids
+    ---@return SpreadMove[][] plans per app
+    ---@return string[] grids one "display:colsxrows" per tiled display
+    ---@return {s:integer, n:integer, w:number, h:number}? tight the crowded display holding the most windows
     local function spreadTargets(frames, groups)
         local placed, plans = {}, {}
         for g, wins in ipairs(groups) do
@@ -405,7 +412,7 @@ local function arranger(ctx)
                 e.at, e.on = W.moveToScreen(e.w, frames[m.from], frames[m.to]), m.to
             end
         end
-        local grids = {}
+        local grids, tight = {}, nil
         for s = 1, #frames do
             local members = {}
             for _, e in ipairs(placed) do
@@ -420,9 +427,15 @@ local function arranger(ctx)
                 for k, e in ipairs(members) do e.at = slots[perm[k]] end
                 local d = W.gridDims(#members)
                 grids[#grids + 1] = string.format("%d:%dx%d", s, d.w, d.h)
+                -- slot 1 sits in a full row, so no tile is narrower or shorter
+                local tile = slots[1]
+                if (tile.w < SPREAD_TIGHT_W or tile.h < SPREAD_TIGHT_H)
+                    and (not tight or #members > tight.n) then
+                    tight = { s = s, n = #members, w = tile.w, h = tile.h }
+                end
             end
         end
-        return placed, plans, grids
+        return placed, plans, grids, tight
     end
 
     local function settled(a, b)
@@ -438,7 +451,11 @@ local function arranger(ctx)
     local function spread(frames, byApp, bundles)
         local groups = {}
         for g, b in ipairs(bundles) do groups[g] = byApp[b] or {} end
-        local placed, plans, grids = spreadTargets(frames, groups)
+        local placed, plans, grids, tight = spreadTargets(frames, groups)
+        -- One undo step however long the batch takes: Rewind groups writes by
+        -- whole-second gaps, so a crowded spread straddling a second would undo
+        -- only its later half -- the half the crowded alert's undo key promises.
+        local hold = ctx.window.holdUndoGroup()
         local written = 0
         for _, e in ipairs(placed) do
             if not settled(e.at, e.w) then
@@ -446,6 +463,7 @@ local function arranger(ctx)
                 written = written + 1
             end
         end
+        hold.stop()
         for g, b in ipairs(bundles) do
             ctx.log(string.format("window_snap: spread %s -- %d window(s) on %s, %d change display%s",
                 b, #groups[g], distribution(frames, groups[g]), #plans[g],
@@ -463,20 +481,36 @@ local function arranger(ctx)
             ctx.log(string.format("window_snap: spread fronted %s -- %s",
                 bundles[k], fronted and "ok" or "not running"))
         end
+        if tight and written > 0 then
+            local key = ctx.window.undoShortcut()
+            ctx.log(string.format("window_snap: spread crowded -- %d windows on display %d, "
+                .. "tiles %dx%d under %dx%d; undo key %s", tight.n, tight.s,
+                math.floor(tight.w), math.floor(tight.h), SPREAD_TIGHT_W, SPREAD_TIGHT_H,
+                key or "none (Window Rewind off or unbound)"))
+            if key then
+                ctx.alert(ctx.t("spread.tightUndo", "Tight fit: %1$d windows on one display. %2$s undoes it.",
+                    tight.n, key))
+            else
+                ctx.alert(ctx.t("spread.tight", "Tight fit: %d windows on one display.", tight.n))
+            end
+        end
         return written
     end
 
-    local function alertAlreadySpread()
-        ctx.alert(ctx.t("spread.already", "Already spread across your displays"))
+    ---@param frames ScreenFrame[]
+    local function alertAlreadySpread(frames)
+        if #frames < 2 then
+            ctx.alert(ctx.t("spread.alreadyOne", "Already side by side"))
+        else
+            ctx.alert(ctx.t("spread.already", "Already spread across your displays"))
+        end
     end
 
-    -- Spread the FRONTMOST app: no picker, so it suits its own shortcut.
+    -- Spread the FRONTMOST app: no picker, so it suits its own shortcut. With one
+    -- display there is nowhere to move, so its windows tile side by side in place
+    -- (spreadPlan plans no moves below two displays).
     function a.spreadFrontApp()
         local frames = ctx.screen.frames()
-        if #frames < 2 then
-            ctx.alert(ctx.t("alert.oneScreen", "Only one screen"))
-            return
-        end
         if not axReady() then return end
         local app = ctx.frontmostAppInfo()
         local byApp = windowsByApp(frames)
@@ -488,7 +522,7 @@ local function arranger(ctx)
                 app.name ~= "" and app.name or ctx.t("spread.thisApp", "This app")))
             return
         end
-        if spread(frames, byApp, { app.bundleId }) == 0 then alertAlreadySpread() end
+        if spread(frames, byApp, { app.bundleId }) == 0 then alertAlreadySpread(frames) end
     end
 
     -- Pick the apps to spread: one row per app with two or more windows, the
@@ -496,10 +530,6 @@ local function arranger(ctx)
     -- (and their whole-group button) never appear.
     function a.pickAndSpread()
         local frames = ctx.screen.frames()
-        if #frames < 2 then
-            ctx.alert(ctx.t("alert.oneScreen", "Only one screen"))
-            return
-        end
         if not axReady() then return end
         local byApp, order = windowsByApp(frames)
         local front = ctx.frontmostAppInfo().bundleId
@@ -526,7 +556,9 @@ local function arranger(ctx)
         ctx.log(string.format("window_snap: spread picker -- %d app(s) offered, frontmost %s",
             #items, front ~= "" and front or "(none)"))
         ctx.askWindows {
-            title       = ctx.t("spread.pickTitle", "Spread which apps across your displays?"),
+            title       = #frames < 2
+                and ctx.t("spread.pickTitleOne", "Tile which apps side by side?")
+                or ctx.t("spread.pickTitle", "Spread which apps across your displays?"),
             items       = items,
             min         = 1,
             confirmVerb = ctx.t("spread.pickVerb", "Spread"),
@@ -546,11 +578,7 @@ local function arranger(ctx)
                     -- Re-list and re-fetch: the picker is async and an evicted mode
                     -- has just restored its windows, so ids and frames are stale.
                     local now = ctx.screen.frames()
-                    if #now < 2 then
-                        ctx.alert(ctx.t("alert.oneScreen", "Only one screen"))
-                        return
-                    end
-                    if spread(now, windowsByApp(now), bundles) == 0 then alertAlreadySpread() end
+                    if spread(now, windowsByApp(now), bundles) == 0 then alertAlreadySpread(now) end
                 end)
             end,
         }
@@ -758,7 +786,8 @@ return {
           ---@param ctx Ctx
           run = function(ctx) onAnyScreen(ctx, function() with(ctx).swapScreens() end) end },
 
-        -- Spread an app's windows over every display. Reaches every display, so
+        -- Spread an app's windows over every display (tile them in place on a
+        -- lone one). Reaches every display, so
         -- it clears every live mode first, like the swap (the picker form only
         -- once the pick is confirmed). The
         -- one-key form gets Hyper+S; the picker stays unbound, since it opens a
@@ -769,7 +798,8 @@ return {
               .. "As few windows as possible change display, each going to the nearest "
               .. "display with room, and every window takes the grid slot nearest "
               .. "where it was. Its windows then come to the front. Minimized and "
-              .. "fullscreen windows stay put.",
+              .. "fullscreen windows stay put. With one display, the windows tile "
+              .. "side by side where they are.",
           defaultTrigger = { type = "hotkey", mods = MODS, key = "s" },
           mnemonic = "Hyper+S — S for spread",
           ---@param ctx Ctx

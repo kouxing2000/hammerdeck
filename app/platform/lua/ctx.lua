@@ -547,6 +547,10 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     ---@return integer restored windows moved back
     ---@return integer refused windows still open that did not take the move back
     function ctx.window.undoLast() return window_ops.undoLast() end
+    --- The key that undoes the last window change, for a message to name
+    --- ("⌃⌥⌘Z"), or nil when Window Rewind is off or its undo is unbound.
+    ---@return string?
+    function ctx.window.undoShortcut() return window_ops.undoShortcut() end
     -- Keep every window move from now until the handle stops in ONE undo step --
     -- for an action that places a window in several steps (Window Grid moves it on
     -- each cell key), so undo puts it back where it was before the action rather

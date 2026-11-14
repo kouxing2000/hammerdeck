@@ -26,7 +26,7 @@
   "action.swap_screens.label": "在显示器之间交换窗口",
   "action.swap_screens.description": "把你当前所在显示器的所有窗口与另一台显示器的窗口互换 -- 两边各自搬到对方，按比例缩放。三台及以上显示器时会先询问与哪台交换。最小化和全屏窗口保持不动。",
   "action.spread_app.label": "把此 App 铺到所有显示器",
-  "action.spread_app.description": "把最前面那个 App 的窗口平均分到你的各台显示器上，再把每台显示器上的这些窗口并排排成大小相近的网格。换显示器的窗口尽量少，每个都去往最近的有空位的显示器；每个窗口占据离原位置最近的格子，随后这些窗口会被提到最前面。最小化和全屏窗口保持不动。",
+  "action.spread_app.description": "把最前面那个 App 的窗口平均分到你的各台显示器上，再把每台显示器上的这些窗口并排排成大小相近的网格。换显示器的窗口尽量少，每个都去往最近的有空位的显示器；每个窗口占据离原位置最近的格子，随后这些窗口会被提到最前面。最小化和全屏窗口保持不动。只有一台显示器时，这些窗口就地并排排好。",
   "action.spread_app.mnemonic": "Hyper+S — S 即 spread（铺开）",
   "action.spread_apps.label": "把多个 App 铺到所有显示器…",
   "action.spread_apps.description": "先选一个或多个 App，再把每个 App 的窗口各自平均分到你的各台显示器上，方式与“把此 App 铺到所有显示器”相同。",
@@ -39,10 +39,14 @@
   "swap.pickPrompt": "选择要交换的两台显示器。默认选中你当前所在的那台 -- 两台都可更改。",
   "swap.pickVerb": "交换",
   "spread.already": "窗口已经平均分布在各台显示器上",
+  "spread.alreadyOne": "窗口已经并排排好",
   "spread.fewWindows": "%s 的窗口不到两个，无需铺开",
   "spread.thisApp": "此 App",
   "spread.noApps": "没有哪个 App 有两个或更多窗口可以铺开",
   "spread.pickTitle": "要把哪些 App 铺到所有显示器？",
+  "spread.pickTitleOne": "要把哪些 App 的窗口并排排好？",
   "spread.pickVerb": "铺开",
+  "spread.tightUndo": "铺得比较挤：一台显示器上有 %1$d 个窗口。按 %2$s 可撤销。",
+  "spread.tight": "铺得比较挤：一台显示器上有 %d 个窗口。",
   "spread.count": { "one": "%d 个窗口", "other": "%d 个窗口" }
 }

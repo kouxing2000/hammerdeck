@@ -1232,9 +1232,20 @@ end
 -- on?" answer is the pointer_follows_window feature's enabled-state, which lives
 -- here. Inject it as a predicate so window_ops stays feature-agnostic and we avoid
 -- the ctx -> registry require cycle. Done once at module load; the predicate reads
--- the live state on every move. This is the single place that names the feature id.
+-- the live state on every move. This is the single place that names these feature ids.
+-- The undo shortcut is read the same way: whatever window_rewind's undo is bound to
+-- right now, so a message naming it follows a rebind, and names nothing when Rewind
+-- is off (no undo would happen).
 window_ops.configure({
     pointerFollowEnabled = function() return registry.isEnabled("pointer_follows_window") end,
+    undoShortcut = function()
+        local m = features["window_rewind"]
+        if not m or not registry.isEnabled("window_rewind") then return nil end
+        for _, a in ipairs(m.actions or {}) do
+            if a.id == "undo" then return triggers.glyph(triggerFor(m, a)) end
+        end
+        return nil
+    end,
 })
 
 -- Same composition-root wiring for the read model: registry_view projects live
