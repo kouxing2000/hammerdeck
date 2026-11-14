@@ -276,6 +276,7 @@ final class Native {
             // apps / urls
             "open_url":     { L in MainActor.assumeIsolated { Native.shared.openUrl(L) } },
             "activate_app": { L in MainActor.assumeIsolated { Native.shared.activateApp(L) } },
+            "front_app_windows": { L in MainActor.assumeIsolated { Native.shared.frontAppWindows(L) } },
             "launch_or_focus_app": { L in MainActor.assumeIsolated { Native.shared.launchOrFocusApp(L) } },
             "focus_browser_tab": { L in MainActor.assumeIsolated { Native.shared.focusBrowserTab(L) } },
             "focus_safari_tab":  { L in MainActor.assumeIsolated { Native.shared.focusSafariTab(L) } },

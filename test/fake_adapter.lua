@@ -436,6 +436,7 @@ function adapter.askWindows(opts)
         screenFrame = opts.screen,   -- the display the picker centers on (nil = key screen)
         heroLabel = opts.heroLabel or "",   -- non-empty opts in to the Hero switch
         hero = opts.hero ~= false,   -- the picker's Hero switch initial (default on)
+        confirmVerb = opts.confirmVerb,   -- nil = the Deck wording
         onChoose = opts.onChoose, open = true, stopped = false,
     }
     fake.windowPickers[#fake.windowPickers + 1] = d
@@ -1160,6 +1161,7 @@ fake.typedTexts = {}   -- recorded typeText strings
 fake.openedUrls = {}   -- recorded openURL calls
 fake.runningApps   = {}   -- set: name -> true (preset by tests)
 fake.activatedApps = {}   -- recorded successful activateApp names
+fake.frontedApps = {}     -- recorded frontAppWindows bundle ids, in call order
 
 function adapter.keyStroke(mods, key)
     assertMods(mods, "key_stroke")
@@ -1214,6 +1216,11 @@ end
 fake.mediaKeys = {}      -- recorded media_key names ("playpause"/"next"/"previous")
 function adapter.mediaKey(name)
     fake.mediaKeys[#fake.mediaKeys + 1] = name
+end
+
+function adapter.frontAppWindows(bundleID)
+    fake.frontedApps[#fake.frontedApps + 1] = bundleID
+    return true
 end
 
 function adapter.activateApp(name)
@@ -1762,6 +1769,7 @@ function fake.reset()
     fake.axPrompts     = 0
     fake.axSettingsOpens = 0
     fake.activatedApps = {}
+    fake.frontedApps   = {}
     fake.launchedApps  = {}
     fake.installedAppsScans = 0
     fake.focusedTabs   = {}

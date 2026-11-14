@@ -2224,6 +2224,12 @@ final class IntegrationTests: XCTestCase {
         XCTAssertNotNil(mouse?["x"] as? Double)
         XCTAssertNotNil(mouse?["y"] as? Double)
 
+        // Fronting an app nobody is running is refused, not crashed, and
+        // activates nothing (so it is safe while the user is at the keyboard).
+        XCTAssertEqual(eval("return require('platform.adapter').frontAppWindows('com.example.no-such-app-42')") as? Bool,
+                       false)
+        XCTAssertEqual(eval("return require('platform.adapter').frontAppWindows('')") as? Bool, false)
+
         // Focused-window read: a table with a coherent screen reference, or
         // nil (headless session) -- never a crash. Skipped behind the lock
         // screen, where loginwindow reports a zero-size focused window.

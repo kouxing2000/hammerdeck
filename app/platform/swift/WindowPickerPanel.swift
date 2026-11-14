@@ -68,6 +68,11 @@ final class WindowPickerPanel: NSObject, NSTableViewDataSource, NSTableViewDeleg
     private let heroSwitch = NSSwitch()
     private var heroOn: Bool
     private let hasHeroRow: Bool   // opt-in: only shown when the caller passes a label
+    /// The confirm verb ("Spread"). Empty = the Deck wording ("Deck N windows" /
+    /// "Deck N"). A caller's verb goes on the buttons WITHOUT a count: the count
+    /// is already in the header badge, and a count beside a translated verb would
+    /// need plural rules this panel does not have.
+    private let confirmVerb: String
 
     private var keyMonitor: Any?
     private var isClosing = false
@@ -94,7 +99,8 @@ final class WindowPickerPanel: NSObject, NSTableViewDataSource, NSTableViewDeleg
     private static let swatchSize: CGFloat = 16     // trailing color-dot diameter
 
     init(title: String, entries: [WindowPickerEntry], minPick: Int, palette: [String],
-         heroLabel: String, heroOn: Bool, onDone: @escaping ([Int]?, [String], Bool) -> Void) {
+         heroLabel: String, heroOn: Bool, confirmVerb: String = "",
+         onDone: @escaping ([Int]?, [String], Bool) -> Void) {
         self.titleText = title
         self.entries = entries
         self.checked = entries.map { $0.checked }
@@ -103,6 +109,7 @@ final class WindowPickerPanel: NSObject, NSTableViewDataSource, NSTableViewDeleg
         self.minPick = max(0, minPick)
         self.heroOn = heroOn
         self.hasHeroRow = !heroLabel.isEmpty
+        self.confirmVerb = confirmVerb
         self.onDone = onDone
 
         panel = FloatingPanel(contentRect: NSRect(x: 0, y: 0, width: WindowPickerPanel.width, height: 300),
@@ -486,7 +493,8 @@ final class WindowPickerPanel: NSObject, NSTableViewDataSource, NSTableViewDeleg
     private func refreshHeaderAndFooter() {
         badgeLabel.stringValue = "\(checkedCount) of \(entries.count)"
         let n = checkedCount
-        let deck = n == 1 ? "Deck 1 window" : "Deck \(n) windows"
+        let deck = !confirmVerb.isEmpty ? confirmVerb
+            : (n == 1 ? "Deck 1 window" : "Deck \(n) windows")
         // The ⏎ glyph on the button makes Enter's target explicit.
         submitButton.attributedTitle = WindowPickerPanel.buttonTitle("\u{23CE}  \(deck)", color: .white,
                                                                      size: 13 * s)
@@ -690,7 +698,8 @@ final class WindowPickerPanel: NSObject, NSTableViewDataSource, NSTableViewDeleg
             x += 28 * s
         }
 
-        let deck = NSButton(title: "Deck \(members.count)", target: self,
+        let deck = NSButton(title: confirmVerb.isEmpty ? "Deck \(members.count)" : confirmVerb,
+                            target: self,
                             action: #selector(groupDeckClicked(_:)))
         deck.tag = g
         // `.regular`, not `.small`: a `.rounded` bezel keeps its control size's

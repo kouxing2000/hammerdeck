@@ -286,6 +286,36 @@ return {
         fake.fireTimers("after")
 
         -- ---------------------------------------------------------------------
+        -- A PICKER-FIRST MOVER CLAIMS AFTER THE PICK. Spread apps opens its picker
+        -- before it moves anything: claimed around the picker, a cancel would still
+        -- end a live deck, and a deck started while the picker was open would be
+        -- moved underneath.
+        -- ---------------------------------------------------------------------
+        reset()
+        fake.screenList = { SCREEN, SCREEN2 }
+        enterDeck()                                     -- deck on screen 1
+        fake.windows[#fake.windows + 1] =               -- Code's second window, on 2
+            { id = 5, wid = 105, title = "Editor 2", appName = "Code", bundleID = "com.code",
+              x = 1700, y = 100, w = 600, h = 400 }
+        fake.frontmost, fake.frontmostId = "Code", "com.code"
+        local nSets = #fake.windowFrameSets
+        assert(registry.runAction("window_snap", "spread_apps"))
+        ok(liveDialog() == nil and window_ops.modeHolder(1).id == "window_deck",
+            "the spread picker opens without asking to end the deck")
+        fake.windowPickers[#fake.windowPickers].cancel()
+        ok(liveDialog() == nil and window_ops.modeHolder(1).id == "window_deck",
+            "cancelling the spread picker leaves the deck running")
+        assert(registry.runAction("window_snap", "spread_apps"))
+        fake.windowPickers[#fake.windowPickers].confirm({ 1 })
+        ok(liveDialog() ~= nil, "confirming the pick asks to end the deck before anything moves")
+        liveDialog().choose(liveDialog().actions[2])    -- decline: nothing spreads
+        ok(#fake.windowFrameSets == nSets and window_ops.modeHolder(1).id == "window_deck",
+            "declining keeps the deck and spreads nothing")
+        fake.frontmost, fake.frontmostId = nil, ""
+        fake.pressHotkey("k", HYP)                      -- exit the deck
+        fake.fireTimers("after")
+
+        -- ---------------------------------------------------------------------
         -- ANY_SCREEN clears EVERY display. The actions that use it reach more than
         -- one, so evicting whichever holder a scan reached first would leave the
         -- guard not holding in exactly the multi-display case it exists for.

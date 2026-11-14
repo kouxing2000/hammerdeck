@@ -300,6 +300,9 @@ end
 --               checked (default true) is the row's initial state.
 --   min     = minimum rows that must stay checked to confirm (default 1)
 --   palette = { "#RRGGBB", ... } cycle order for recoloring (empty/nil = no dots)
+--   confirmVerb = the confirm (and group) button's verb, e.g. "Spread", shown
+--               WITHOUT a count (the header badge carries it); nil = the Deck
+--               wording, "Deck N windows" / "Deck N"
 --   onChoose(kept|nil)  -- kept = array of the CHECKED item tables, or of one
 --                          whole group when its Deck button was pressed (the
 --                          caller's payload intact, `color` updated to the
@@ -333,17 +336,14 @@ function adapter.askWindows(opts)
     -- 3rd onPick arg. `opts.screen` ({x,y,w,h} top-left global, e.g. a
     -- ctx.screen.frames() row) centers the picker on THAT display -- the caller
     -- may be acting on a screen that doesn't hold key focus (the deck's target).
-    local id
     local heroLabel = opts.heroLabel or ""
     local hero = opts.hero ~= false
-    if opts.screen then
-        id = native.ask_windows(opts.title or "", display, opts.min or 1,
-            opts.palette or {}, onPick, heroLabel, hero,
-            opts.screen.x, opts.screen.y, opts.screen.w, opts.screen.h)
-    else
-        id = native.ask_windows(opts.title or "", display, opts.min or 1,
-            opts.palette or {}, onPick, heroLabel, hero)
-    end
+    -- The screen rect is args 8-11 and nil when absent; the bridge reads all
+    -- four or none.
+    local sc = opts.screen or {}
+    local id = native.ask_windows(opts.title or "", display, opts.min or 1,
+        opts.palette or {}, onPick, heroLabel, hero,
+        sc.x, sc.y, sc.w, sc.h, opts.confirmVerb or "")
     return {
         stop = function() native.stop(id) end,
     }
@@ -693,6 +693,13 @@ end
 -- Id from the MOST RECENT listWindows(). Returns true on success.
 function adapter.raiseWindow(id)
     return native.raise_window(id) == true
+end
+
+-- Bring every window of a running app (by bundle id) above other apps' windows,
+-- keeping their order among themselves, the way Cmd-Tab does -- one call, not a
+-- per-window raise pass. Activates the app. False when it is not running.
+function adapter.frontAppWindows(bundleID)
+    return native.front_app_windows(bundleID) == true
 end
 
 -- Is this process trusted for Accessibility (window listing/focus)?

@@ -343,6 +343,137 @@ return {
             fake.windows = {}
         end
 
+        -- SPREAD: an app's windows shared evenly over every display, fewest moves.
+        -- Equal screens keep the landing geometry a plain +1000 shift.
+        do
+            fake.screenList = {
+                { x = 0,    y = 0, w = 1000, h = 800 },
+                { x = 1000, y = 0, w = 1000, h = 800 },
+            }
+            fake.focusedWindow = { x = 100, y = 100, w = 200, h = 150, screenIndex = 1 }
+            local function setsById()
+                local by = {}
+                for _, s in ipairs(fake.windowFrameSets) do by[s.id] = s end
+                return by
+            end
+            -- front-to-back: four com.a windows on display 1, one com.b, one minimized com.a
+            fake.windows = {
+                { id = 71, x = 100, y = 100, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 72, x = 150, y = 120, w = 200, h = 150, bundleID = "com.b", appName = "B" },
+                { id = 73, x = 200, y = 140, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 74, x = 250, y = 160, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 75, x = 300, y = 180, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 76, x = 350, y = 200, w = 200, h = 150, bundleID = "com.a", appName = "A",
+                  minimized = true },
+            }
+            fake.frontmost, fake.frontmostId = "A", "com.a"
+            fake.windowFrameSets = {}
+            assert(registry.runAction("window_snap", "spread_app"))
+            local by = setsById()
+            local function is(f, x, y, w, h)
+                return f ~= nil and f.x == x and f.y == y and f.w == w and f.h == h
+            end
+            -- 2 + 2, each display a 2x1 grid with an 8pt gap: 500-wide cells inset to 484x784.
+            -- 74/75 (backmost) cross to display 2 at 1250/1300 first, so their nearest
+            -- slots are 2's left and right; 71/73 stay on 1 and split it the same way.
+            ok(#fake.windowFrameSets == 4 and is(by[71], 8, 8, 484, 784) and is(by[73], 508, 8, 484, 784),
+                "spread this app: the windows that stay tile their display, each in the nearer slot")
+            ok(is(by[74], 1008, 8, 484, 784) and is(by[75], 1508, 8, 484, 784),
+                "spread this app: the backmost two cross displays and tile there, one write each")
+            ok(not by[72] and not by[76], "spread this app: other apps and minimized windows are untouched")
+            ok(#fake.frontedApps == 1 and fake.frontedApps[1] == "com.a",
+                "spread this app: the app's windows are brought to the front in one call")
+
+            -- now spread and tiled: pressing again writes nothing and says so, even
+            -- with every window a few points off its slot (a terminal snapping its size)
+            local final = { [71] = { 8, 8 }, [73] = { 508, 8 }, [74] = { 1008, 8 }, [75] = { 1508, 8 } }
+            for _, w in ipairs(fake.windows) do
+                local f = final[w.id]
+                if f then w.x, w.y, w.w, w.h = f[1] + 3, f[2] + 5, 484 - 6, 784 - 10 end
+            end
+            fake.windowFrameSets = {}
+            local before = #fake.alerts
+            fake.frontedApps = {}
+            assert(registry.runAction("window_snap", "spread_app"))
+            ok(#fake.windowFrameSets == 0 and #fake.alerts == before + 1,
+                "spread this app: an already-spread app moves nothing and alerts")
+            ok(#fake.frontedApps == 1,
+                "spread this app: pressing again still fronts the windows (uncovers a buried one)")
+
+            -- three windows: display 2 gets ONE, which keeps its relative spot (a lone
+            -- window is not maximized); the two left on display 1 still tile
+            fake.windows = {
+                { id = 91, x = 100, y = 100, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 92, x = 200, y = 140, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 93, x = 300, y = 180, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+            }
+            fake.windowFrameSets = {}
+            assert(registry.runAction("window_snap", "spread_app"))
+            by = setsById()
+            ok(#fake.windowFrameSets == 3 and is(by[93], 1300, 180, 200, 150),
+                "spread this app: a lone window on its display keeps its relative spot")
+            ok(is(by[91], 8, 8, 484, 784) and is(by[92], 508, 8, 484, 784),
+                "spread this app: the two that stay still tile their display")
+
+            -- a frontmost app with one window: alert, nothing moves
+            fake.frontmost, fake.frontmostId = "B", "com.b"
+            fake.windowFrameSets, fake.frontedApps = {}, {}
+            before = #fake.alerts
+            assert(registry.runAction("window_snap", "spread_app"))
+            ok(#fake.windowFrameSets == 0 and #fake.alerts == before + 1
+                and fake.alerts[#fake.alerts]:match("^B ") ~= nil and #fake.frontedApps == 0,
+                "spread this app: one window alerts by app name, moves and fronts nothing")
+
+            -- the picker: one row per app with 2+ windows, the frontmost checked
+            fake.windows = {
+                { id = 81, x = 100, y = 100, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 82, x = 150, y = 120, w = 200, h = 150, bundleID = "com.b", appName = "B" },
+                { id = 83, x = 200, y = 140, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 84, x = 250, y = 160, w = 200, h = 150, bundleID = "com.b", appName = "B" },
+                { id = 85, x = 300, y = 180, w = 200, h = 150, bundleID = "com.c", appName = "C" },
+            }
+            fake.frontmost, fake.frontmostId = "B", "com.b"
+            fake.windowFrameSets = {}
+            local nPickers = #fake.windowPickers
+            assert(registry.runAction("window_snap", "spread_apps"))
+            ok(#fake.windowPickers == nPickers + 1 and #fake.windowFrameSets == 0,
+                "spread apps: the picker opens and nothing moves yet")
+            local wp = fake.windowPickers[#fake.windowPickers]
+            ok(#wp.items == 2 and wp.items[1].bundleID == "com.b" and wp.items[2].bundleID == "com.a",
+                "spread apps: one row per app with 2+ windows, frontmost app first (C has one)")
+            ok(wp.items[1].checked == true and wp.items[2].checked == false and wp.min == 1,
+                "spread apps: only the frontmost app starts checked; one app is enough")
+            ok(wp.confirmVerb == "Spread", "spread apps: the picker confirms with its own verb")
+            fake.frontedApps = {}
+            wp.confirm({ 1, 2 })
+            by = setsById()
+            -- each app sends its backmost window to display 2 (A: 83, B: 84); then each
+            -- display tiles BOTH apps' windows together, one 2x1 grid, so neither
+            -- app's tiles sit under the other's. 85 (C, not picked) is untouched.
+            ok(#fake.windowFrameSets == 4 and is(by[81], 8, 8, 484, 784) and is(by[82], 508, 8, 484, 784),
+                "spread apps: the picked apps share display 1's grid, one slot each")
+            ok(is(by[83], 1008, 8, 484, 784) and is(by[84], 1508, 8, 484, 784) and not by[85],
+                "spread apps: each app's backmost window crosses, and display 2 tiles them together")
+            ok(#fake.frontedApps == 2 and fake.frontedApps[1] == "com.a" and fake.frontedApps[2] == "com.b",
+                "spread apps: apps are fronted last-listed first, so the first-listed ends on top")
+
+            -- cancelling the picker moves nothing
+            fake.windowFrameSets, fake.frontedApps = {}, {}
+            assert(registry.runAction("window_snap", "spread_apps"))
+            fake.windowPickers[#fake.windowPickers].cancel()
+            ok(#fake.windowFrameSets == 0 and #fake.frontedApps == 0, "spread apps: cancel moves and fronts nothing")
+
+            -- one display: alert, no picker
+            fake.screenList = { { x = 0, y = 0, w = 1000, h = 800 } }
+            nPickers, before = #fake.windowPickers, #fake.alerts
+            assert(registry.runAction("window_snap", "spread_apps"))
+            assert(registry.runAction("window_snap", "spread_app"))
+            ok(#fake.windowPickers == nPickers and #fake.alerts == before + 2 and #fake.windowFrameSets == 0,
+                "spread with one display alerts, opens no picker, moves nothing")
+
+            fake.windows, fake.frontmost, fake.frontmostId = {}, nil, ""
+        end
+
         -- no focused window -> plain alert (trusted)
         fake.focusedWindow = nil
         fake.pressHotkey("left", AC)

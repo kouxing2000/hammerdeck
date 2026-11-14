@@ -305,6 +305,109 @@ function M.assignNearest(winCenters, slotCenters)
     return greedyAssign(winCenters, slotCenters, n)
 end
 
+-- Squared distance from point `p` to the nearest point of rect `r` (0 inside).
+local function rectDist2(p, r)
+    local dx = math.max(r.x - p.x, 0, p.x - (r.x + r.w))
+    local dy = math.max(r.y - p.y, 0, p.y - (r.y + r.h))
+    return dx * dx + dy * dy
+end
+
+---@class SpreadMove
+---@field i integer     index into the caller's `wins`
+---@field from integer  the display it is on (index into `screens`)
+---@field to integer    the display it moves to
+
+--- Plan a SPREAD: which of `wins` move to which display so they end up shared
+--- evenly across `screens`, moving as few windows as possible.
+---
+--- Every display's quota is floor(N/S). The N mod S leftover slots go first to
+--- displays already holding MORE than that, fullest first: a slot there saves
+--- exactly one move, a slot anywhere else saves none. Leftovers beyond those
+--- displays FLOAT -- the first overflow windows to reach a display at or under
+--- the floor claim them, at most one per display. Quotas must add up to exactly
+--- N: rounding every quota UP leaves slack, and the nearest-first fill below
+--- then pours all of it onto one display (4 windows on the left of three
+--- displays come out 2/2/0 instead of 2/1/1).
+---
+--- On each display the frontmost `quota` windows stay put; the rest overflow --
+--- the backmost, i.e. the covered ones, so moving them is what shows them. Each
+--- overflow window goes to a display with room, globally shortest pair first
+--- (window centre to display rect), so it lands on the display nearest to where
+--- it was. A window whose centre is on no display is neither counted nor moved.
+--- Pure: the caller rescales each move onto its target (moveToScreen).
+---@param screens table[] display rows { x,y,w,h, full? } (ctx.screen.frames())
+---@param wins {x:number,y:number,w:number,h:number}[] front-to-back (ctx.window.list() order)
+---@return SpreadMove[] moves  empty when nothing needs to move
+function M.spreadPlan(screens, wins)
+    local S = #screens
+    local home, on, n = {}, {}, 0
+    for s = 1, S do on[s] = {} end
+    for i, w in ipairs(wins) do
+        local s = M.screenIndexContaining(screens, w.x + w.w / 2, w.y + w.h / 2)
+        if s then
+            home[i] = s
+            on[s][#on[s] + 1] = i
+            n = n + 1
+        end
+    end
+    if S < 2 or n < 2 then return {} end
+
+    local base = n // S
+    local quota, over = {}, {}
+    for s = 1, S do
+        quota[s] = base
+        if #on[s] > base then over[#over + 1] = s end
+    end
+    table.sort(over, function(a, b)
+        if #on[a] ~= #on[b] then return #on[a] > #on[b] end
+        return a < b
+    end)
+    local extra = n - base * S
+    local given = math.min(extra, #over)
+    for k = 1, given do quota[over[k]] = base + 1 end
+    local floating = extra - given
+
+    local spare, bonus, overflow = {}, {}, {}
+    for s = 1, S do
+        spare[s] = math.max(quota[s] - #on[s], 0)
+        bonus[s] = #on[s] <= base   -- may take one floating slot
+        for k = quota[s] + 1, #on[s] do overflow[#overflow + 1] = on[s][k] end
+    end
+
+    local cand = {}
+    for _, i in ipairs(overflow) do
+        local w = wins[i]
+        local c = { x = w.x + w.w / 2, y = w.y + w.h / 2 }
+        for s = 1, S do
+            if spare[s] > 0 or bonus[s] then
+                cand[#cand + 1] = { i = i, s = s, d = rectDist2(c, screens[s]) }
+            end
+        end
+    end
+    table.sort(cand, function(a, b)
+        if a.d ~= b.d then return a.d < b.d end
+        if a.i ~= b.i then return a.i < b.i end
+        return a.s < b.s
+    end)
+
+    local moves, placed = {}, {}
+    for _, c in ipairs(cand) do
+        if not placed[c.i] then
+            local s, take = c.s, false
+            if spare[s] > 0 then
+                spare[s], take = spare[s] - 1, true
+            elseif bonus[s] and floating > 0 then
+                bonus[s], floating, take = false, floating - 1, true
+            end
+            if take then
+                placed[c.i] = true
+                moves[#moves + 1] = { i = c.i, from = home[c.i], to = s }
+            end
+        end
+    end
+    return moves
+end
+
 --- A centred rect covering `pct` (0..1) of the screen on each axis -- the deck's
 --- hero frame.
 ---@param s {x:number,y:number,w:number,h:number} screen visible frame

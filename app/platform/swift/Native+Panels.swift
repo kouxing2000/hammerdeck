@@ -335,6 +335,8 @@ extension Native {
             let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
             screen = NSRect(x: x, y: primaryMaxY - (y + h), width: w, height: h)
         }
+        // Optional confirm verb (arg 12): empty keeps the Deck wording.
+        let confirmVerb = LuaState.string(L, 12) ?? ""
 
         let id = allocId()
         var done = false
@@ -347,7 +349,8 @@ extension Native {
                               checked: d["checked"] as? Bool ?? true)
         }
         let panel = WindowPickerPanel(title: title, entries: entries, minPick: minPick,
-                                      palette: palette, heroLabel: heroLabel, heroOn: heroOn) { picked, colors, hero in
+                                      palette: palette, heroLabel: heroLabel, heroOn: heroOn,
+                                      confirmVerb: confirmVerb) { picked, colors, hero in
             guard !done else { return }
             done = true
             Native.shared.lua.callRef(ref) { L in

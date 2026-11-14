@@ -3,8 +3,9 @@
 -- Arrange the focused window (ported from the author's prior Hammerspoon
 -- config): snap to screen halves, toggle
 -- maximize <-> centered 75%, throw to the next/previous screen with
--- proportional rescaling + the mouse pointer carried along, and swap ALL
--- windows between the two displays.
+-- proportional rescaling + the mouse pointer carried along, swap ALL
+-- windows between the two displays, and spread an app's windows over every
+-- display.
 --
 -- MULTI-ACTION feature: each arrangement is its own independently rebindable
 -- action (the donor's seven hotkeys). Fullscreen windows are taken out of
@@ -208,6 +209,19 @@ local function arranger(ctx)
             moved, A.name or ("#" .. iA), B.name or ("#" .. iB)))
     end
 
+    -- Needs Accessibility to read/move windows. Onboard like the other actions
+    -- (which route through W.focusedOrAlert) instead of silently no-op'ing --
+    -- without the grant ctx.window.list() is empty, so a whole-list action would
+    -- move nothing, and its picker would open showing "0 windows" everywhere.
+    local function axReady()
+        if ctx.axTrusted() then return true end
+        ctx.axPrompt()
+        ctx.alert(
+            ctx.t("window.axRequired",
+                "%1$s needs the Accessibility permission -- grant %2$s in System Settings, then try again", "Window Arrange", ctx.appName))
+        return false
+    end
+
     -- Per-display window counts (skipping minimized/fullscreen, matching what the
     -- swap will actually move) so the picker can show "N windows" on each display.
     local function displaysWithCounts(frames)
@@ -265,17 +279,7 @@ local function arranger(ctx)
             ctx.alert(ctx.t("alert.oneScreen", "Only one screen"))
             return
         end
-        -- Needs Accessibility to read/move windows. Onboard like the other actions
-        -- (which route through W.focusedOrAlert) instead of silently no-op'ing --
-        -- without the grant ctx.window.list() is empty, so this would move nothing
-        -- and (on 3+ displays) open a picker showing "0 windows" everywhere.
-        if not ctx.axTrusted() then
-            ctx.axPrompt()
-            ctx.alert(
-                ctx.t("window.axRequired",
-                    "%1$s needs the Accessibility permission -- grant %2$s in System Settings, then try again", "Window Arrange", ctx.appName))
-            return
-        end
+        if not axReady() then return end
         -- The active display: the focused window's screen, else the pointer's,
         -- else the main screen (screenIndexAt defaults to 1 off every screen).
         local activeIdx
@@ -302,6 +306,254 @@ local function arranger(ctx)
                 swapBetween(ctx.screen.frames(), ia, ib)
             end)
         end
+    end
+
+    -- SPREAD an app's windows across every display, then lay each display's share
+    -- out at a similar size: windows.spreadPlan picks the fewest windows to change
+    -- display, moveToScreen keeps each one's relative spot, and every display
+    -- holding two or more of the app's windows tiles them in an even grid (Window
+    -- Deck's tileSlots + assignNearest, so each window takes the slot nearest where
+    -- it sits). Each app spreads ON ITS OWN, so two picked apps are each shared
+    -- across the displays -- pooling them would count the whole set as balanced
+    -- while one app sat entirely on one display. Same batch primitive as the swap
+    -- (no pointer move, one Rewind step), then one call fronts each app's windows.
+
+    -- Each app's spreadable windows, front-to-back, from ONE listing (the ids are
+    -- valid only until the next one): on a display, not minimized or fullscreen,
+    -- owned by a real bundle. `order` is first appearance, so frontmost app first.
+    ---@param frames ScreenFrame[]
+    ---@return table<string, WindowInfo[]> byApp, string[] order
+    local function windowsByApp(frames)
+        local byApp, order = {}, {}
+        for _, w in ipairs(ctx.window.list()) do
+            local b = w.bundleID
+            if b and b ~= "" and W.arrangeable(w)
+                and W.screenIndexContaining(frames, w.x + w.w / 2, w.y + w.h / 2) then
+                if not byApp[b] then
+                    byApp[b] = {}
+                    order[#order + 1] = b
+                end
+                byApp[b][#byApp[b] + 1] = w
+            end
+        end
+        return byApp, order
+    end
+
+    -- "4/0/0": the per-display counts the plan decided from.
+    local function distribution(frames, wins)
+        local counts = {}
+        for i = 1, #frames do counts[i] = 0 end
+        for _, w in ipairs(wins) do
+            local idx = W.screenIndexContaining(frames, w.x + w.w / 2, w.y + w.h / 2)
+            if idx then counts[idx] = counts[idx] + 1 end
+        end
+        return table.concat(counts, "/")
+    end
+
+    -- " (1->2 x2 [105 102], 1->3 x1 [99])": where the windows that changed
+    -- display went, by window id.
+    ---@param plan SpreadMove[]
+    ---@param wins WindowInfo[]
+    local function describeMoves(plan, wins)
+        local ids, keys = {}, {}
+        for _, m in ipairs(plan) do
+            local k = m.from .. "->" .. m.to
+            if not ids[k] then
+                ids[k] = {}
+                keys[#keys + 1] = k
+            end
+            local w = wins[m.i]
+            ids[k][#ids[k] + 1] = tostring(w.wid or w.id)
+        end
+        local parts = {}
+        for _, k in ipairs(keys) do
+            parts[#parts + 1] = string.format("%s x%d [%s]", k, #ids[k], table.concat(ids[k], " "))
+        end
+        return #parts > 0 and (" (" .. table.concat(parts, ", ") .. ")") or ""
+    end
+
+    -- Window Deck's default gap, so a spread display reads like a deck.
+    local SPREAD_GUTTER = 8
+    -- How far (points) a window may sit from its target and still count as there.
+    -- Apps that snap their size to a character grid (terminals) or enforce a
+    -- minimum land a few points off the slot; an exact compare would rewrite them
+    -- on every press and never say "Already spread".
+    local SPREAD_SETTLED = 16
+
+    -- Where every picked window ends up. Each app's display changes are planned
+    -- ON ITS OWN (see above), but each display then tiles the UNION of the picked
+    -- apps' windows on it: tiling app by app lays every app over the same slots,
+    -- so all but the top app's windows sit exactly underneath. Computed whole
+    -- before any write, so a window that changes display AND tiles is one write,
+    -- not two. A display holding a single picked window keeps that window's
+    -- frame: a lone window is not maximized.
+    ---@param frames ScreenFrame[]
+    ---@param groups WindowInfo[][] one list per app, front-to-back
+    ---@return {w:WindowInfo, at:{x:number,y:number,w:number,h:number}, on:integer}[] placed
+    ---@return SpreadMove[][] plans per app, string[] grids
+    local function spreadTargets(frames, groups)
+        local placed, plans = {}, {}
+        for g, wins in ipairs(groups) do
+            local base = #placed
+            for i, w in ipairs(wins) do
+                placed[base + i] = { w = w, at = { x = w.x, y = w.y, w = w.w, h = w.h },
+                    on = W.screenIndexContaining(frames, w.x + w.w / 2, w.y + w.h / 2) }
+            end
+            plans[g] = W.spreadPlan(frames, wins)
+            for _, m in ipairs(plans[g]) do
+                local e = placed[base + m.i]
+                e.at, e.on = W.moveToScreen(e.w, frames[m.from], frames[m.to]), m.to
+            end
+        end
+        local grids = {}
+        for s = 1, #frames do
+            local members = {}
+            for _, e in ipairs(placed) do
+                if e.on == s then members[#members + 1] = e end
+            end
+            if #members >= 2 then
+                local slots = W.tileSlots(frames[s], #members, SPREAD_GUTTER)
+                local winC, slotC = {}, {}
+                for k, e in ipairs(members) do winC[k] = W.center(e.at) end
+                for k, r in ipairs(slots) do slotC[k] = W.center(r) end
+                local perm = W.assignNearest(winC, slotC)
+                for k, e in ipairs(members) do e.at = slots[perm[k]] end
+                local d = W.gridDims(#members)
+                grids[#grids + 1] = string.format("%d:%dx%d", s, d.w, d.h)
+            end
+        end
+        return placed, plans, grids
+    end
+
+    local function settled(a, b)
+        return math.abs(a.x - b.x) <= SPREAD_SETTLED and math.abs(a.y - b.y) <= SPREAD_SETTLED
+            and math.abs(a.w - b.w) <= SPREAD_SETTLED and math.abs(a.h - b.h) <= SPREAD_SETTLED
+    end
+
+    -- Spread each app in `bundles`; returns how many window frames were written.
+    ---@param frames ScreenFrame[]
+    ---@param byApp table<string, WindowInfo[]>
+    ---@param bundles string[]
+    ---@return integer written
+    local function spread(frames, byApp, bundles)
+        local groups = {}
+        for g, b in ipairs(bundles) do groups[g] = byApp[b] or {} end
+        local placed, plans, grids = spreadTargets(frames, groups)
+        local written = 0
+        for _, e in ipairs(placed) do
+            if not settled(e.at, e.w) then
+                ctx.window.setFrameFor(e.w.id, e.at)
+                written = written + 1
+            end
+        end
+        for g, b in ipairs(bundles) do
+            ctx.log(string.format("window_snap: spread %s -- %d window(s) on %s, %d change display%s",
+                b, #groups[g], distribution(frames, groups[g]), #plans[g],
+                describeMoves(plans[g], groups[g])))
+        end
+        ctx.log(string.format("window_snap: spread tiled %s, wrote %d",
+            #grids > 0 and table.concat(grids, " ") or "none", written))
+        -- Front each spread app's windows, last-listed first so the first ends on
+        -- top: tiling puts every window in plain view, so one left under another
+        -- app's window reads as a failed spread. A move never changes stacking, and
+        -- an app's windows sit interleaved with other apps' windows. Done even when
+        -- nothing was written: pressing again is how a covered window comes back.
+        for k = #bundles, 1, -1 do
+            local fronted = ctx.window.frontApp(bundles[k])
+            ctx.log(string.format("window_snap: spread fronted %s -- %s",
+                bundles[k], fronted and "ok" or "not running"))
+        end
+        return written
+    end
+
+    local function alertAlreadySpread()
+        ctx.alert(ctx.t("spread.already", "Already spread across your displays"))
+    end
+
+    -- Spread the FRONTMOST app: no picker, so it suits its own shortcut.
+    function a.spreadFrontApp()
+        local frames = ctx.screen.frames()
+        if #frames < 2 then
+            ctx.alert(ctx.t("alert.oneScreen", "Only one screen"))
+            return
+        end
+        if not axReady() then return end
+        local app = ctx.frontmostAppInfo()
+        local byApp = windowsByApp(frames)
+        local wins = byApp[app.bundleId] or {}
+        if #wins < 2 then
+            ctx.log(string.format("window_snap: spread %s -- %d window(s), nothing to spread",
+                app.bundleId ~= "" and app.bundleId or "(no frontmost app)", #wins))
+            ctx.alert(ctx.t("spread.fewWindows", "%s has fewer than two windows to spread",
+                app.name ~= "" and app.name or ctx.t("spread.thisApp", "This app")))
+            return
+        end
+        if spread(frames, byApp, { app.bundleId }) == 0 then alertAlreadySpread() end
+    end
+
+    -- Pick the apps to spread: one row per app with two or more windows, the
+    -- frontmost app checked. Rows are apps, not windows, so the picker's groups
+    -- (and their whole-group button) never appear.
+    function a.pickAndSpread()
+        local frames = ctx.screen.frames()
+        if #frames < 2 then
+            ctx.alert(ctx.t("alert.oneScreen", "Only one screen"))
+            return
+        end
+        if not axReady() then return end
+        local byApp, order = windowsByApp(frames)
+        local front = ctx.frontmostAppInfo().bundleId
+        local items = {}
+        for _, b in ipairs(order) do
+            local wins = byApp[b]
+            if #wins >= 2 then
+                -- the checked row leads, even when another app's window is on top
+                table.insert(items, (b == front) and 1 or #items + 1, {
+                    bundleID = b,
+                    text     = (wins[1].appName ~= "" and wins[1].appName) or b,
+                    subText  = ctx.plural("spread.count", #wins,
+                        { one = "%d window", other = "%d windows" }, #wins),
+                    image    = ctx.appIcon(b),
+                    checked  = (b == front),
+                })
+            end
+        end
+        if #items == 0 then
+            ctx.log("window_snap: spread picker -- no app has two or more windows")
+            ctx.alert(ctx.t("spread.noApps", "No app has two or more windows to spread"))
+            return
+        end
+        ctx.log(string.format("window_snap: spread picker -- %d app(s) offered, frontmost %s",
+            #items, front ~= "" and front or "(none)"))
+        ctx.askWindows {
+            title       = ctx.t("spread.pickTitle", "Spread which apps across your displays?"),
+            items       = items,
+            min         = 1,
+            confirmVerb = ctx.t("spread.pickVerb", "Spread"),
+            screen      = W.focusedScreen(ctx),
+            onChoose    = function(kept)
+                if not kept then
+                    ctx.log("window_snap: spread picker cancelled")
+                    return
+                end
+                local bundles = {}
+                for _, it in ipairs(kept) do bundles[#bundles + 1] = it.bundleID end
+                -- The lease is claimed HERE, once the user has confirmed: claimed
+                -- around the picker, a cancel would still have ended a live Deck,
+                -- and a Deck started while the picker was open would be moved
+                -- underneath. Reaches every display, so every live mode clears.
+                ctx.window.requestExclusive({ screen = ctx.window.ANY_SCREEN }, function()
+                    -- Re-list and re-fetch: the picker is async and an evicted mode
+                    -- has just restored its windows, so ids and frames are stale.
+                    local now = ctx.screen.frames()
+                    if #now < 2 then
+                        ctx.alert(ctx.t("alert.oneScreen", "Only one screen"))
+                        return
+                    end
+                    if spread(now, windowsByApp(now), bundles) == 0 then alertAlreadySpread() end
+                end)
+            end,
+        }
     end
 
     return a
@@ -505,5 +757,28 @@ return {
               .. "one. Minimized and fullscreen windows stay put.",
           ---@param ctx Ctx
           run = function(ctx) onAnyScreen(ctx, function() with(ctx).swapScreens() end) end },
+
+        -- Spread an app's windows over every display. Reaches every display, so
+        -- it clears every live mode first, like the swap (the picker form only
+        -- once the pick is confirmed). The
+        -- one-key form gets Hyper+S; the picker stays unbound, since it opens a
+        -- panel anyway and the menubar or palette reaches it as fast.
+        { id = "spread_app", label = "Spread this app across displays", icon = "rectangle.split.3x1",
+          description = "Share the frontmost app's windows evenly across your displays, "
+              .. "then lay each display's share out side by side at a similar size. "
+              .. "As few windows as possible change display, each going to the nearest "
+              .. "display with room, and every window takes the grid slot nearest "
+              .. "where it was. Its windows then come to the front. Minimized and "
+              .. "fullscreen windows stay put.",
+          defaultTrigger = { type = "hotkey", mods = MODS, key = "s" },
+          mnemonic = "Hyper+S — S for spread",
+          ---@param ctx Ctx
+          run = function(ctx) onAnyScreen(ctx, function() with(ctx).spreadFrontApp() end) end },
+        { id = "spread_apps", label = "Spread apps across displays…", icon = "rectangle.split.3x1",
+          description = "Pick one or more apps, then share each one's windows evenly "
+              .. "across your displays, the same way as Spread this app.",
+          -- pickAndSpread claims the lease itself, after the pick is confirmed.
+          ---@param ctx Ctx
+          run = function(ctx) with(ctx).pickAndSpread() end },
     },
 }

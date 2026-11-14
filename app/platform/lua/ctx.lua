@@ -514,6 +514,12 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     -- so no spurious focus events; see adapter.raiseWindow). Window Deck keeps the
     -- deck above non-deck windows with this. Ids valid only until the next list().
     function ctx.window.raise(id) return adapter.raiseWindow(id) end
+    -- Bring EVERY window of a running app (by bundle id) above other apps'
+    -- windows, keeping their order among themselves, the way Cmd-Tab does: one
+    -- call, never a per-window raise pass. Activates the app. False if not running.
+    ---@param bundleID string
+    ---@return boolean
+    function ctx.window.frontApp(bundleID) return adapter.frontAppWindows(bundleID) end
     -- Subscribe to focused-window changes (within-app switches app activation
     -- can't see). Scope-tracked; fn() is a bare pulse -- re-list to see who's
     -- focused now. Needs Accessibility.

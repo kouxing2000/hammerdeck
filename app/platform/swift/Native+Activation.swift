@@ -3,6 +3,7 @@
 // Reliable cross-app activation via the private SkyLight SLPS front-process API.
 
 import AppKit
+import CLua
 
 extension Native {
     // MARK: - Reliable cross-app activation (SkyLight SLPS)
@@ -22,20 +23,43 @@ extension Native {
     /// Bring `pid`'s app frontmost and -- when `wid != 0` -- make that exact
     /// window key, bypassing cooperative activation. Returns false (so the caller
     /// can fall back) only if the private SLPS symbols can't be resolved.
+    /// `allWindows` fronts EVERY window of the app, not just its front one.
     @discardableResult
-    func activateFrontProcess(pid: pid_t, wid: CGWindowID = 0) -> Bool {
+    func activateFrontProcess(pid: pid_t, wid: CGWindowID = 0, allWindows: Bool = false) -> Bool {
         guard let getPSN = SLPS.getProcessForPID, let setFront = SLPS.setFrontProcess else {
             return false
         }
         var psn = SLPSProcessSerial()
         guard getPSN(pid, &psn) == 0 else { return false }
         withUnsafeMutableBytes(of: &psn) { p in
-            _ = setFront(p.baseAddress!, wid, SLPS.userGenerated)
+            _ = setFront(p.baseAddress!, wid,
+                         SLPS.userGenerated | (allWindows ? SLPS.allWindows : 0))
         }
         if wid != 0, let post = SLPS.postEvent {
             makeKeyWindow(&psn, wid: wid, post: post)
         }
         return true
+    }
+
+    /// front_app_windows(bundleID) -> bool: bring every window of a running app
+    /// above other apps' windows, keeping their order among themselves, the way
+    /// Cmd-Tab does. One WindowServer call, never a per-window raise pass, which
+    /// shows each window jumping forward in turn. Measured on a z-order probe: the
+    /// plain front-process call fronts only the app's front window, kCPSAllWindows
+    /// fronts all of them. False when no running app has that bundle id.
+    func frontAppWindows(_ L: OpaquePointer?) -> Int32 {
+        // Every running copy: a second instance (`open -n`, some Electron apps)
+        // shares the bundle id, and its windows are listed under it too.
+        let apps = LuaState.string(L, 1).map { id in
+            id.isEmpty ? [] : NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == id }
+        } ?? []
+        for app in apps {
+            if !activateFrontProcess(pid: app.processIdentifier, allWindows: true) {
+                app.activate(options: [.activateAllWindows])
+            }
+        }
+        lua_pushboolean(L, apps.isEmpty ? 0 : 1)
+        return 1
     }
 
     // The two-event SLPS dance that makes window `wid` the key window of its
@@ -72,6 +96,7 @@ private enum SLPS {
     typealias PostEventFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Int32
 
     static let userGenerated: UInt32 = 0x200   // kCPSUserGenerated
+    static let allWindows: UInt32 = 0x100      // kCPSAllWindows
 
     static let getProcessForPID: GetProcessForPIDFn? = sym("GetProcessForPID")
     static let setFrontProcess: SetFrontFn? = sym("_SLPSSetFrontProcessWithOptions")

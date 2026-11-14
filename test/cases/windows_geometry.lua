@@ -255,5 +255,79 @@ return {
             ok(area(vis) == 10000 - 5900 and disjoint(vis),
                 "rectMinus: overlapping fronts subtract as a union (no double-count), disjoint")
         end
+
+        -- spreadPlan: share windows evenly across displays with the fewest moves.
+        -- Windows are listed front-to-back; a 100x100 window centred at (cx, 400).
+        do
+            local L = { x = 0,    y = 0, w = 1000, h = 800 }
+            local M = { x = 1000, y = 0, w = 1000, h = 800 }
+            local R = { x = 2000, y = 0, w = 1000, h = 800 }
+            local function win(cx) return { x = cx - 50, y = 350, w = 100, h = 100 } end
+            -- Final per-display counts after applying `moves` to `wins`.
+            local function counts(screens, wins, moves)
+                local at = {}
+                for i, w in ipairs(wins) do
+                    at[i] = W.screenIndexContaining(screens, w.x + w.w / 2, w.y + w.h / 2)
+                end
+                for _, m in ipairs(moves) do at[m.i] = m.to end
+                local c = {}
+                for k = 1, #screens do c[k] = 0 end
+                for _, k in pairs(at) do c[k] = c[k] + 1 end
+                return table.concat(c, "/")
+            end
+            local function movedTo(moves)
+                local by = {}
+                for _, m in ipairs(moves) do by[m.i] = m.to end
+                return by
+            end
+
+            -- two displays, four windows on L: the two backmost move, the front two stay
+            local wins = { win(200), win(400), win(600), win(800) }
+            local mv = W.spreadPlan({ L, M }, wins)
+            local by = movedTo(mv)
+            ok(#mv == 2 and by[3] == 2 and by[4] == 2 and not by[1] and not by[2],
+                "spreadPlan: 4 on one of 2 displays -> the 2 backmost move, the front 2 stay")
+
+            -- three displays, four on L: every display gets one (2/1/1, never 2/2/0),
+            -- and the window nearest M is the one that goes to M
+            wins = { win(200), win(300), win(500), win(900) }
+            mv = W.spreadPlan({ L, M, R }, wins)
+            by = movedTo(mv)
+            ok(counts({ L, M, R }, wins, mv) == "2/1/1",
+                "spreadPlan: 4 on L of 3 displays -> 2/1/1, no display left empty")
+            ok(by[4] == 2 and by[3] == 3, "spreadPlan: the overflow window nearest M goes to M")
+
+            -- three on L + one on M: only L's backmost moves, to the empty R
+            wins = { win(200), win(400), win(1500), win(600) }
+            mv = W.spreadPlan({ L, M, R }, wins)
+            ok(#mv == 1 and mv[1].i == 4 and mv[1].from == 1 and mv[1].to == 3,
+                "spreadPlan: 3 on L + 1 on M -> one move, L's backmost to the empty R")
+
+            -- two on M of three: the leftover slot floats to the display nearest the
+            -- moving window (it sits at M's right edge, so R, not L)
+            wins = { win(1500), win(1950) }
+            mv = W.spreadPlan({ L, M, R }, wins)
+            ok(#mv == 1 and mv[1].i == 2 and mv[1].to == 3,
+                "spreadPlan: a floating slot goes to the display nearest the window")
+
+            -- five on L of three: 2/2/1
+            wins = { win(500), win(500), win(500), win(500), win(500) }
+            mv = W.spreadPlan({ L, M, R }, wins)
+            ok(counts({ L, M, R }, wins, mv) == "2/2/1" and #mv == 3,
+                "spreadPlan: 5 on L of 3 displays -> 2/2/1 in 3 moves")
+
+            -- already even (3/2 over two displays): nothing moves
+            wins = { win(200), win(1200), win(400), win(1400), win(600) }
+            ok(#W.spreadPlan({ L, M }, wins) == 0, "spreadPlan: an even spread moves nothing")
+
+            -- a window centred on no display is neither counted nor moved
+            wins = { win(200), win(400), win(-500) }
+            mv = W.spreadPlan({ L, M }, wins)
+            ok(#mv == 1 and mv[1].i == 2 and mv[1].to == 2,
+                "spreadPlan: an off-display window is left alone and not counted")
+
+            ok(#W.spreadPlan({ L }, { win(200), win(400) }) == 0,
+                "spreadPlan: one display -> nothing to spread")
+        end
     end,
 }
