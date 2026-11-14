@@ -179,11 +179,11 @@ struct WindowSwapArchetypeScene: View {
                         .frame(width: dispW, height: h)
                         .offset(x: CGFloat(i) * (dispW + screenGap), y: 0)
                 }
-                swapWindow(.accentColor)
+                miniWindow(.accentColor)
                     .frame(width: max(0, inset.width * dispW - gap * 2), height: max(0, inset.height * h - gap * 2))
                     .offset(x: ax, y: inset.minY * h + gap)
                     .animation(.spring(response: 0.45, dampingFraction: 0.72), value: swapped)
-                swapWindow(.orange)
+                miniWindow(.orange)
                     .frame(width: max(0, inset.width * dispW - gap * 2), height: max(0, inset.height * h - gap * 2))
                     .offset(x: bx, y: inset.minY * h + gap)
                     .animation(.spring(response: 0.45, dampingFraction: 0.72), value: swapped)
@@ -195,22 +195,92 @@ struct WindowSwapArchetypeScene: View {
         .heartbeat(0.95, active: playing) { swapped.toggle() }
         .onChange(of: playing) { isOn in if !isOn { swapped = false } }
     }
+}
 
-    private func swapWindow(_ tint: Color) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 3) {
-                ForEach(0..<3, id: \.self) { _ in
-                    Circle().fill(.secondary.opacity(0.5)).frame(width: 3, height: 3)
-                }
-                Spacer(minLength: 0)
+/// A tinted mini window (title bar with traffic-light dots) -- the swap and
+/// spread scenes, whose windows need a per-window tint.
+private func miniWindow(_ tint: Color) -> some View {
+    VStack(spacing: 0) {
+        HStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { _ in
+                Circle().fill(.secondary.opacity(0.5)).frame(width: 3, height: 3)
             }
-            .padding(.horizontal, 4).frame(height: 9)
-            .background(tint.opacity(0.28))
             Spacer(minLength: 0)
         }
-        .background(RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.14)))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(tint.opacity(0.7), lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .padding(.horizontal, 4).frame(height: 9)
+        .background(tint.opacity(0.28))
+        Spacer(minLength: 0)
+    }
+    .background(RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.14)))
+    .overlay(RoundedRectangle(cornerRadius: 4).stroke(tint.opacity(0.7), lineWidth: 1))
+    .clipShape(RoundedRectangle(cornerRadius: 4))
+}
+
+/// window_snap's "spread across displays": one app's windows (two apps' for the
+/// picker action) sit stacked on the first display while the second is empty;
+/// the spread sends half of them to the other display and tiles each display's
+/// share side by side at the same size. At rest it shows the spread (where the
+/// windows land, like the snap previews); playback starts stacked so the first
+/// beat is the spread itself, not its reverse.
+struct WindowSpreadArchetypeScene: View {
+    /// 1 = "Spread this app"; 2 = the picker, two apps whose windows share
+    /// each display's grid (tinted apart so the sharing reads).
+    let apps: Int
+    let playing: Bool
+
+    nonisolated static let heartbeat = 1.3
+
+    @State private var spread = true
+
+    // Stacked: a cascade on display 0, the last one on top. Opaque bodies so
+    // the cascade reads as a stack rather than a smear of outlines.
+    private static let stacked: [CGRect] = (0..<4).map { i in
+        CGRect(x: 0.10 + 0.09 * CGFloat(i), y: 0.06 + 0.10 * CGFloat(i), width: 0.55, height: 0.62)
+    }
+    // Spread: (display, rect within it). Windows 0,1 stay on display 0, 2,3 move.
+    private static let slots: [(screen: Int, rect: CGRect)] = [
+        (0, CGRect(x: 0,   y: 0, width: 0.5, height: 1)), (0, CGRect(x: 0.5, y: 0, width: 0.5, height: 1)),
+        (1, CGRect(x: 0,   y: 0, width: 0.5, height: 1)), (1, CGRect(x: 0.5, y: 0, width: 0.5, height: 1)),
+    ]
+
+    private func tint(_ i: Int) -> Color { apps > 1 && i % 2 == 1 ? .orange : .accentColor }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let screenGap: CGFloat = 6
+            let dispW = (w - screenGap) / 2
+            let gap: CGFloat = 3
+            ZStack(alignment: .topLeading) {
+                ForEach(0..<2, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(LinearGradient(colors: [.secondary.opacity(0.10), .secondary.opacity(0.04)],
+                                             startPoint: .top, endPoint: .bottom))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.18), lineWidth: 1))
+                        .frame(width: dispW, height: h)
+                        .offset(x: CGFloat(i) * (dispW + screenGap), y: 0)
+                }
+                ForEach(0..<4, id: \.self) { i in
+                    let slot = Self.slots[i]
+                    let r = spread ? slot.rect : Self.stacked[i]
+                    let dispX = CGFloat(spread ? slot.screen : 0) * (dispW + screenGap)
+                    miniWindow(tint(i))
+                        .background(RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: .windowBackgroundColor)))
+                        .frame(width: max(0, r.width * dispW - gap * 2), height: max(0, r.height * h - gap * 2))
+                        .offset(x: dispX + r.minX * dispW + gap, y: r.minY * h + gap)
+                }
+            }
+            .scaleEffect(playing ? 1 : 0.98)
+            .opacity(playing ? 1 : 0.9)
+            .animation(.spring(response: 0.35, dampingFraction: 0.7), value: playing)
+        }
+        // The spring lives at the TICK, so the stacked seed is silent (see heartbeat).
+        .heartbeat(Self.heartbeat, active: playing, onStart: { spread = false }) {
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.78)) { spread.toggle() }
+        }
+        .onChange(of: playing) { isOn in
+            if !isOn { withAnimation(.spring(response: 0.5, dampingFraction: 0.78)) { spread = true } }
+        }
     }
 }
 

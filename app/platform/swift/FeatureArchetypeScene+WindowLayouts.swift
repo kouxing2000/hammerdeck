@@ -8,12 +8,16 @@ import SwiftUI
 // WINDOW layout (a numbered grid; a deck of tiles; a ringed pile), so they earn
 // their own scene. Core enum + dispatch live in FeatureArchetypeAnimation.swift.
 
-/// window_grid: a desktop under a visible 3x3 numbered grid; the focused window
+/// window_grid: a desktop under a visible numbered grid (3x3 for the feature
+/// loop; the 2x2 and 6-cell actions pass their own shape); the focused window
 /// (accent) hops from cell to cell, landing squarely in each -- the feature's
 /// "a hotkey deems the screen an N×N grid, a number key drops the window in that
 /// cell" flow, numbers in reading order. Plays only while `playing` (hover); at
 /// rest it shows the window resting in the first visited cell (the calm frame).
 struct WindowGridArchetypeScene: View {
+    // The grid's shape: the feature loop is 3x3, and the 2x2 and 6-cell actions
+    // preview their own.
+    var cols = 3, rows = 3
     let playing: Bool
 
     // The tick interval and the cells the window hops through, in reading-order
@@ -24,15 +28,23 @@ struct WindowGridArchetypeScene: View {
     // nonisolated so FeatureArchetype.loopDuration (nonisolated) can read them;
     // a SwiftUI View type is inferred @MainActor, which would otherwise wall them off.
     nonisolated static let heartbeat = 0.7
-    nonisolated static let cellOrder = [0, 2, 8, 6, 4]
-    /// One visible loop = one tick per visited cell.
-    nonisolated static let loopDuration = heartbeat * Double(cellOrder.count)
-
-    private let cols = 3, rows = 3
+    /// The four corners, then the center cell when there is one: 3x3 visits
+    /// 0, 2, 8, 6, 4.
+    nonisolated static func cellOrder(cols: Int, rows: Int) -> [Int] {
+        let n = cols * rows
+        var order = [0, cols - 1, n - 1, n - cols]
+        if cols % 2 == 1 && rows % 2 == 1 { order.append((rows / 2) * cols + cols / 2) }
+        return order
+    }
+    /// One visible loop = one tick per visited cell, of the 3x3 feature loop.
+    nonisolated static let loopDuration = heartbeat * Double(cellOrder(cols: 3, rows: 3).count)
 
     @State private var step = 0
 
-    private var cell: Int { Self.cellOrder[step % Self.cellOrder.count] }
+    private var cell: Int {
+        let order = Self.cellOrder(cols: cols, rows: rows)
+        return order[step % order.count]
+    }
 
     var body: some View {
         GeometryReader { geo in

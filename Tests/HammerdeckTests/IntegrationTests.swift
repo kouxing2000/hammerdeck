@@ -758,6 +758,57 @@ final class IntegrationTests: XCTestCase {
             + "id to previewExempt with a reason: \(missing)")
     }
 
+    /// Each action of a multi-action feature gets its own preview in the trigger
+    /// editor, and one with no scene of its own silently shows the FEATURE's
+    /// gallery loop -- which can show something else entirely: window_snap's
+    /// spread actions previewed a single window being thrown. So every action
+    /// that falls back is listed here with the reason the loop shows it
+    /// truthfully, and anything else needs a case in
+    /// `FeatureArchetype.actionPreview`.
+    func testEveryActionPreviewIsDecided() {
+        host.store.refresh()
+        XCTAssertFalse(host.store.features.isEmpty, "catalog read produced no features")
+        let usesFeatureLoop: [String: String] = [
+            "count_down/start": "the depleting strip is the countdown this starts",
+            "count_down/pause": "pauses and resumes the strip the loop shows",
+            "locate_pointer/main": "the pulse is the locate",
+            "plain_paste/main": "the strip-format effect is the plain paste",
+            "window_grid/grid_3x3": "the loop is the 3x3 grid",
+        ]
+        // Previews that are WRONG today, kept apart so usesFeatureLoop never
+        // vouches for them. A scene for one makes its entry stale below.
+        let knownGaps: [String: String] = [:]
+        let decided = Set(usesFeatureLoop.keys).union(knownGaps.keys)
+        XCTAssertTrue(Set(usesFeatureLoop.keys).isDisjoint(with: knownGaps.keys),
+                      "an action is either shown truthfully or a known gap, not both")
+
+        var fallsBack = Set<String>()
+        // Failed features too: actionPreview reads only ids, and skipping one that
+        // failed to start on some machine would report its entries as stale.
+        for f in host.store.features {
+            if case .none = FeatureArchetype.of(f) { continue }   // no preview at all
+            // A dynamic action is bound from an option editor and gets no trigger
+            // section, so it never shows a preview; a lone action IS the feature.
+            let actions = f.actions.filter { !$0.dynamic }
+            guard actions.count > 1 else { continue }
+            for a in actions {
+                if case .featureLoop = FeatureArchetype.actionPreview(featureId: f.id, actionId: a.id) {
+                    fallsBack.insert("\(f.id)/\(a.id)")
+                }
+            }
+        }
+        XCTAssertFalse(fallsBack.isEmpty, "no action falls back -- the walk saw no multi-action feature")
+        let undecided = fallsBack.subtracting(decided).sorted()
+        XCTAssertEqual(undecided, [],
+            "these actions preview their feature's gallery loop by default. Give each a "
+            + "scene in FeatureArchetype.actionPreview, or, if the loop shows what the "
+            + "action does, add it to usesFeatureLoop with the reason: \(undecided)")
+        let stale = decided.subtracting(fallsBack).sorted()
+        XCTAssertEqual(stale, [],
+            "these listed actions no longer fall back (the action is gone, or "
+            + "now has its own scene) -- delete them: \(stale)")
+    }
+
     func testSettingsBridgeRoundTrip() {
         eval("require('platform.adapter').setSetting('hammerdeck.it.num', 42); return true")
         XCTAssertEqual(UserDefaults.standard.double(forKey: "hammerdeck.it.num"), 42)

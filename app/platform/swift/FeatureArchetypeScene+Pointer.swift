@@ -145,48 +145,90 @@ struct PointerFollowArchetypeScene: View {
     }
 }
 
-// MARK: - Center-pointer-on-window effect (Pointer feature, "center" action)
+// MARK: - Center-pointer effect (Pointer feature, the "center" actions)
 
-/// Previews the Pointer feature's "Center pointer on focused window" action: a
-/// window sits in the frame and the cursor springs from an off-corner to its
-/// exact center, where a locate ring flashes (the action ends in locateMouse).
-/// At rest the cursor sits centered on the window (the end state -- the calm
-/// frame shows where it lands). Plays only while `playing` (hover).
+/// Where a "center pointer" action sends the cursor.
+enum PointerCenterTarget {
+    case window        // the focused window
+    case activeScreen  // the display you are working on
+    case mainScreen    // the main display, the one with the menu bar
+    case nextScreen    // the display to the right
+}
+
+/// Previews the Pointer feature's "Center pointer on ..." actions: the cursor
+/// springs from where it was to the center of its target -- a window, the
+/// display it is on, the main display (marked by its menu bar) from the other
+/// one, or the next display -- where a locate ring flashes (each action ends in
+/// locateMouse). At rest the cursor sits on the target's center (the end state
+/// -- the calm frame shows where it lands). Plays only while `playing` (hover).
 struct PointerCenterArchetypeScene: View {
+    var target: PointerCenterTarget = .window
     let playing: Bool
 
-    // The window the pointer centers on, and the off-corner it starts from.
+    // The window the pointer centers on (the .window target only).
     private let win = CGRect(x: 0.24, y: 0.20, width: 0.52, height: 0.58)
-    private let corner = CGPoint(x: 0.10, y: 0.14)
 
     @State private var step = 0
 
-    // At rest, show the centered end state; while playing, toggle corner<->center.
+    private var screens: Int { target == .mainScreen || target == .nextScreen ? 2 : 1 }
+    // (display, point within it): where the cursor starts, and where it lands.
+    private var from: (screen: Int, at: CGPoint) {
+        switch target {
+        case .window, .activeScreen: return (0, CGPoint(x: 0.10, y: 0.14))
+        case .mainScreen:            return (1, CGPoint(x: 0.78, y: 0.72))
+        case .nextScreen:            return (0, CGPoint(x: 0.22, y: 0.30))
+        }
+    }
+    private var to: (screen: Int, at: CGPoint) {
+        switch target {
+        case .window:                    return (0, CGPoint(x: win.midX, y: win.midY))
+        case .activeScreen, .mainScreen: return (0, CGPoint(x: 0.5, y: 0.5))
+        case .nextScreen:                return (1, CGPoint(x: 0.5, y: 0.5))
+        }
+    }
+
+    // At rest, show the centered end state; while playing, toggle start<->center.
     private var centered: Bool { playing ? (step % 2 == 1) : true }
-    private var center: CGPoint { CGPoint(x: win.midX, y: win.midY) }
-    private var spot: CGPoint { centered ? center : corner }
 
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
-            let cx = spot.x * w, cy = spot.y * h
-            let ringD = min(w, h) * 0.42
+            let screenGap: CGFloat = 6
+            let dispW = (w - screenGap * CGFloat(screens - 1)) / CGFloat(screens)
+            let place = { (s: Int, p: CGPoint) in
+                CGPoint(x: CGFloat(s) * (dispW + screenGap) + p.x * dispW, y: p.y * h)
+            }
+            let spot = centered ? place(to.screen, to.at) : place(from.screen, from.at)
+            let landing = place(to.screen, to.at)
+            let ringD = min(dispW, h) * 0.42
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(.secondary.opacity(0.06))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.18), lineWidth: 1))
+                ForEach(0..<screens, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(.secondary.opacity(0.06))
+                        .overlay(alignment: .top) {
+                            // the menu bar marks the main display
+                            if target == .mainScreen && i == 0 {
+                                Rectangle().fill(.secondary.opacity(0.22)).frame(height: 5)
+                            }
+                        }
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.18), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .frame(width: dispW, height: h)
+                        .offset(x: CGFloat(i) * (dispW + screenGap), y: 0)
+                }
 
-                // the target window
-                window
-                    .frame(width: win.width * w, height: win.height * h)
-                    .offset(x: win.minX * w, y: win.minY * h)
+                if target == .window {
+                    window
+                        .frame(width: win.width * dispW, height: win.height * h)
+                        .offset(x: win.minX * dispW, y: win.minY * h)
+                }
 
-                // locate ring flashing at the window center once the cursor lands
+                // locate ring flashing at the target center once the cursor lands
                 if playing && centered {
                     Circle()
                         .stroke(Color.accentColor, lineWidth: 2)
                         .frame(width: ringD, height: ringD)
-                        .position(x: center.x * w, y: center.y * h)
+                        .position(landing)
                         .opacity(0.0)
                         .modifier(RingPulse())
                 }
@@ -194,10 +236,9 @@ struct PointerCenterArchetypeScene: View {
                 Image(systemName: "cursorarrow")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.primary)
-                    .position(x: cx, y: cy)
+                    .position(spot)
                     .animation(.spring(response: 0.4, dampingFraction: 0.7), value: step)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .heartbeat(0.95, active: playing) { step += 1 }
         .onChange(of: playing) { isOn in

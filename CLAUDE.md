@@ -359,12 +359,14 @@ package.sh and CI all source it, and package.sh refuses to sign a binary whose
 slices do not record it. A bare `swift build` still links mis-stamped.
 
 **`swift test` is not only for Swift/seam changes -- a pure-Lua feature can turn
-it red.** Two integration tests read the LIVE on-disk catalog rather than any
+it red.** Some integration tests read the LIVE on-disk catalog rather than any
 Swift you edited: `testEveryGalleryFeatureHasAPreview` (a feature with no
-`FeatureArchetype` case and no `previewExempt` entry) and
-`testFeaturePageRosterMatchesDeclarations` (a `page` in feature.json with no
-registered provider, or the reverse). CI runs it on every push, so run it
-for any new or renamed feature too, not just seam work.
+`FeatureArchetype` case and no `previewExempt` entry),
+`testEveryActionPreviewIsDecided` (an action of a multi-action feature with
+neither a scene in `FeatureArchetype.actionPreview` nor a listed reason to show
+the feature's loop) and `testFeaturePageRosterMatchesDeclarations` (a `page` in
+feature.json with no registered provider, or the reverse). CI runs it on every
+push, so run it for any new or renamed feature or action too, not just seam work.
 
 Use `scripts/test-swift.sh` rather than piping `swift test` into a filter. A
 pipeline reports the LAST command's status, so `swift test | grep` exits 0 even
