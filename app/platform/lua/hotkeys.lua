@@ -8,8 +8,10 @@ local hotkeys = {}
 -- hotkey trigger that opened it -- so rebinding the trigger retargets the
 -- release automatically, with no separate option to keep in sync. Prefers
 -- alt, then cmd / ctrl / shift among the trigger's modifiers. Returns nil
--- when `spec` is not a hotkey (e.g. the action was fired from the menubar);
--- the caller then picks with Enter instead of on key-release.
+-- when `spec` is not a hotkey (a chord, or no binding); the caller then picks
+-- with Enter instead of on key-release. Callers pass the action's BOUND
+-- trigger, so a menubar fire of a hotkey-bound action still gets a modifier:
+-- whether it is held when the action fires is what tells the two apart.
 local MOD_PRIORITY = { "alt", "cmd", "ctrl", "shift" }
 
 -- Long aliases fold to their short names (triggers.validate blesses both, and

@@ -34,31 +34,73 @@ return {
         ch.userSelect(2)
         ok(fake.focused[#fake.focused] == 22, "selecting focuses the chosen window")
 
-        -- flick-to-previous: open with the modifier HELD past the tap grace,
-        -- release with nothing typed -- row 2 (the previous window) is picked
-        -- with no second cycle and no Enter (arm-on-open, parity with
-        -- tab_switcher).
+        -- a fire with NO modifier down (menubar / chord) never arms: the panel
+        -- waits for Enter however many ticks pass.
+        fake.modifiers.alt = false
+        local enterBefore = #fake.focused
+        fake.pressHotkey("tab")
+        fake.fireTimers("every", 0.1)
+        ch = fake.visibleChooser()
+        ok(ch ~= nil and #fake.focused == enterBefore,
+            "a fire with no modifier down waits for Enter")
+        ch.userSelect(2)
+
+        -- hold-release: open with the modifier held, look, release with nothing
+        -- typed -- row 2 (the previous window) is picked with no second cycle
+        -- and no Enter (parity with tab_switcher).
         local flickBefore = #fake.focused
         fake.modifiers.alt = true
         fake.pressHotkey("tab")                        -- open armed (alt held)
-        fake.fireTimers("every", 0.1)                  -- held through
-        fake.fireTimers("every", 0.1)                  -- the tap grace
-        fake.fireTimers("every", 0.1)                  -- (3 ticks)
+        fake.fireTimers("every", 0.1)                  -- held: panel stays up
+        ok(#fake.focused == flickBefore and fake.visibleChooser() ~= nil,
+            "while the modifier is held the panel stays up")
         fake.modifiers.alt = false
         fake.fireTimers("every", 0.1)                  -- modifier poll sees release
         ok(#fake.focused == flickBefore + 1 and fake.focused[#fake.focused] == 22,
             "open-hold-release flicks to the previous window")
 
-        -- quick TAP: released while still inside the grace -- the panel STAYS
-        -- open (filter/browse mode, the pre-flick workflow); Enter then picks.
+        -- quick TAP: released before the first poll tick -- it switches exactly
+        -- as a hold does (release always commits; only typing keeps the panel).
+        local tapBefore = #fake.focused
         fake.modifiers.alt = true
         fake.pressHotkey("tab")                        -- open armed (alt held)
         fake.modifiers.alt = false
-        fake.fireTimers("every", 0.1)                  -- tick 1: inside the grace
-        ch = fake.visibleChooser()
-        ok(ch ~= nil and ch.selectedRow == 2, "a quick tap keeps the panel open (filter mode)")
-        ch.userSelect(2)
-        ok(fake.focused[#fake.focused] == 22, "Enter after a tap picks the preselected previous window")
+        fake.fireTimers("every", 0.1)                  -- tick 1
+        ok(#fake.focused == tapBefore + 1 and fake.focused[#fake.focused] == 22,
+            "a quick tap flicks to the previous window, same as a hold")
+
+        -- a tap that ENDS while the windows are still being listed (AX is slow)
+        -- must switch too: the modifier is sampled at fire time, not after the
+        -- listing, or this tap would read as "never held" and strand the panel.
+        local realList = fake.adapter.listWindows
+        fake.adapter.listWindows = function()
+            fake.modifiers.alt = false                 -- released mid-listing
+            return realList()
+        end
+        local midBefore = #fake.focused
+        fake.modifiers.alt = true
+        fake.pressHotkey("tab")
+        fake.adapter.listWindows = realList
+        fake.fireTimers("every", 0.1)
+        ok(#fake.focused == midBefore + 1 and fake.focused[#fake.focused] == 22,
+            "a tap released during the window listing still flicks to the previous window")
+
+        -- the same on the FIRST fire after enable, which builds the panel before
+        -- anything else: the sample must precede that build too.
+        registry.setEnabled("window_switcher", false)
+        registry.setEnabled("window_switcher", true)   -- fresh enable: no panel yet
+        local realChooser = fake.adapter.chooser
+        fake.adapter.chooser = function(...)
+            fake.modifiers.alt = false                 -- released while the panel builds
+            return realChooser(...)
+        end
+        local firstBefore = #fake.focused
+        fake.modifiers.alt = true
+        fake.pressHotkey("tab")
+        fake.adapter.chooser = realChooser
+        fake.fireTimers("every", 0.1)
+        ok(#fake.focused == firstBefore + 1 and fake.focused[#fake.focused] == 22,
+            "a tap released while the first panel builds still flicks to the previous window")
 
         -- repeat-invocation cycling, release modifier to pick (the cycle arm is
         -- gated on the modifier being held, so the test holds it as a user would)

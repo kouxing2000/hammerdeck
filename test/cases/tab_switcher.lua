@@ -72,11 +72,9 @@ return {
         ok(dlSeen["/tmp/hammerdeck-fake-cache/favicons/github.com.png"] == nil,
             "extracted domains are not re-downloaded")
 
-        -- release the modifier (after the tap grace): the armed auto-jump picks
-        -- the selected row
-        fake.fireTimers("every", 0.1)                  -- held through
-        fake.fireTimers("every", 0.1)                  -- the tap grace
-        fake.fireTimers("every", 0.1)                  -- (3 ticks)
+        -- release the modifier: the armed auto-jump picks the selected row
+        fake.fireTimers("every", 0.1)                  -- held: panel stays up
+        ok(#fake.tabJumps == 0, "while the modifier is held the tab panel stays up")
         fake.modifiers.alt = false
         fake.fireTimers("every", 0.1)
         ok(fake.tabJumps[#fake.tabJumps].app == "Safari" and fake.tabJumps[#fake.tabJumps].winId == 9,
@@ -150,6 +148,38 @@ return {
         ok(fake.alerts[#fake.alerts]:match("moved") ~= nil, "a vanished tab alerts to retry")
         fake.jumpUrlOverride = nil
         fake.modifiers.alt = false
+
+        -- a fire with NO modifier down (menubar) never arms: the panel waits for
+        -- Enter. cycleMod is still "alt" here -- it comes from the BOUND trigger --
+        -- so only the fire-time held sample tells this apart from a tap.
+        local menuBefore = #fake.tabJumps
+        fake.modifiers.alt = false
+        fake.pressHotkey("tab", { "ctrl", "alt" })
+        fake.fireTimers("every", 0.1)
+        local mch = fake.visibleChooser()
+        ok(mch ~= nil and #fake.tabJumps == menuBefore,
+            "a fire with no modifier down waits for Enter")
+        if mch then mch.userSelect(2) end
+
+        -- a tap that ENDS while the first (cold) tab list is still loading must
+        -- NOT jump when the list finally lands: that can be seconds later (a
+        -- first-use Automation prompt) onto a row nobody saw, so the cold path
+        -- re-checks the modifier and the panel waits for Enter.
+        registry.setEnabled("tab_switcher", false)
+        registry.setEnabled("tab_switcher", true)      -- fresh enable: no cached list
+        local jumpsBefore = #fake.tabJumps
+        fake.deferAsync = true
+        fake.modifiers.alt = true
+        fake.pressHotkey("tab", { "ctrl", "alt" })    -- cold open: relist in flight
+        fake.modifiers.alt = false                    -- tap over before tabs arrive
+        while fake.deliverAsync() > 0 do end
+        fake.deferAsync = false
+        fake.fireTimers("every", 0.1)
+        local cch = fake.visibleChooser()
+        ok(cch ~= nil and #fake.tabJumps == jumpsBefore,
+            "a tap released while tabs are still loading waits for Enter, no late jump")
+        if cch then cch.userSelect(2) end
+        ok(#fake.tabJumps == jumpsBefore + 1, "Enter then jumps from the cold-loaded panel")
 
         registry.setEnabled("tab_switcher", false)
         ok(registry.liveHandleCount() == 0 and fake.liveHandles == 0, "clean after tab_switcher test")

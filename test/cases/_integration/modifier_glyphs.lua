@@ -163,7 +163,7 @@ return {
             local cycled = tch and tch.placeholder
             ok(cycled == TAB[code],
                 "tab_switcher [" .. code .. "] cycle hint names ⌥: " .. tostring(cycled))
-            fake.fireTimers("every", 0.1)                -- cycling zeroed the grace: release picks
+            fake.fireTimers("every", 0.1)                -- the open's armed poll sees the release: picks
             ok(not tch.visible, "tab_switcher [" .. code .. "] closed before the next locale")
         end
         registry.setEnabled("tab_switcher", false)

@@ -58,6 +58,8 @@ local function jumperFor(ctx)
         lastActive = {},   -- browser name -> last polled url
         urlReading = {},   -- browser name -> true while an active-url read is in flight
         refreshing = false,
+        cycleMod = nil,    -- the BOUND trigger's cycle modifier (set per open; a menubar fire has one too)
+        heldAtFire = false, -- was cycleMod down when the action fired (set per open)
     }
 
     local dataDir = ctx.dataDir() .. "/tab_switcher"
@@ -220,14 +222,15 @@ local function jumperFor(ctx)
             end)
     end
 
-    -- Release-to-jump: poll the cycle modifier (donor's autoJump). Arms on OPEN
-    -- too (the held-modifier preview -- both switchers do, since 2026-07-20),
-    -- gated on the modifier actually being held before arming -- a fire with
-    -- no modifier held (menubar / chord) must wait for Enter, not jump instantly.
-    -- st.cycleMod is derived from the trigger that fired (set in open()).
+    -- Release-to-jump: poll the cycle modifier (donor's autoJump). Arms on open
+    -- and on every cycle step whenever the modifier was down when the action
+    -- FIRED -- st.heldAtFire, sampled first thing in open() (cyclingChooser's
+    -- model: release always commits). A fire with no modifier down (menubar)
+    -- waits for Enter. st.cycleMod comes from the BOUND trigger, so a menubar
+    -- fire has one too; only heldAtFire tells the two apart.
     local function armAutoJump()
         local mod = st.cycleMod
-        if not mod or not ctx.isModifierHeld(mod) then return end
+        if not mod or not st.heldAtFire then return end
         -- Armed = releasing will jump; say so (otherwise the open path's
         -- "Search tabs" placeholder lies during a held-modifier preview).
         st.chooser.setPlaceholder(
@@ -253,14 +256,15 @@ local function jumperFor(ctx)
         st.chooser.setQuery(nil)
         st.chooser.show()
         if #st.choices >= 2 then st.chooser.setSelectedRow(2) end
-        -- Tap grace: a release within the first ticks keeps the panel open
-        -- (filter mode) instead of jumping -- see cyclingChooser.armRelease.
-        st.releaseGrace = 3
+        ctx.log("open: release-to-jump " .. (st.heldAtFire and ("armed (" .. st.cycleMod .. " down at fire)")
+            or st.cycleMod and ("off (" .. st.cycleMod .. " up at fire)")
+            or "off (trigger has no cycle modifier)"))
         armAutoJump()
     end
 
     function st.open(actionId)
         st.cycleMod = cycleModifier(ctx.actionTrigger(actionId))
+        st.heldAtFire = st.cycleMod ~= nil and ctx.isModifierHeld(st.cycleMod)
         if not st.chooser then
             st.chooser = ctx.chooser {
                 searchSubText = true,
@@ -275,18 +279,30 @@ local function jumperFor(ctx)
         if st.chooser.isVisible() then
             -- Repeat invocation: cycle forward (backward is the panel's own
             -- shift+tab / option+arrows; the panel wraps the visible rows).
-            st.chooser.setPlaceholder(st.cycleMod
+            -- The hint states what a release does NOW: armed already (by the
+            -- open) -> release; armAutoJump below rewrites it when this press arms.
+            st.chooser.setPlaceholder((st.altTimer and st.cycleMod)
                 and ctx.t("chooser.releaseToJump", "Release %s to jump · type to filter · ⇧⇥ back", modGlyphs({ st.cycleMod }))
                 or ctx.t("chooser.pressEnter", "Press Enter to jump"))
             st.chooser.step(1)
-            st.releaseGrace = 0   -- cycling expressed intent: release commits at once
             armAutoJump()
             return
         end
 
         if not st.choices then
             ctx.alert(ctx.t("alert.loading", "Loading tabs..."))
-            relist(function(choices) st.choices = choices; showChooser() end)
+            relist(function(choices)
+                st.choices = choices
+                -- The cold list can take seconds (a first-use Automation prompt
+                -- waits on the user) and the MRU may still be empty, so a tap that
+                -- ended during "Loading tabs..." must not commit a row nobody saw:
+                -- arm only if the modifier is STILL down now the list has landed.
+                if st.heldAtFire and not ctx.isModifierHeld(st.cycleMod) then
+                    st.heldAtFire = false
+                    ctx.log("cold open: " .. st.cycleMod .. " released while loading -- waiting for Enter")
+                end
+                showChooser()
+            end)
         else
             -- Promote any completed background relist BEFORE showing, then show the
             -- cached list -- which stays STABLE for this entire interaction (never
@@ -358,9 +374,9 @@ return {
 
     actions = {
         { id = "open", label = "Switch to a tab", icon = "rectangle.stack",
-          description = "Tap to browse -- type to filter, Enter to jump. Hold and "
-              .. "release once the panel shows to jump straight to the previous "
-              .. "tab. Press again to cycle; ⇧Tab steps back.",
+          description = "Tap to flick back to the previous tab. Hold to see the "
+              .. "list: press again to cycle (⇧Tab steps back), release to jump. "
+              .. "Type while holding to search -- the panel then stays open until Enter.",
           defaultTrigger = { type = "hotkey", mods = { "ctrl", "alt" }, key = "tab" },
           mnemonic = "⌃⌥Tab — the window-switch keys + ⌃, for tabs",
           ---@param ctx Ctx

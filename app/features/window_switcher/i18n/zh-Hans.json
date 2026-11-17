@@ -4,7 +4,7 @@
   "summary": "快速搜索，找到想要的窗口。",
 
   "action.main.label": "切换到窗口",
-  "action.main.description": "轻点打开浏览 -- 输入过滤，Enter 切换。按住，面板出现后松开则直接跳到上一个窗口。再按一次向前循环；⇧Tab 向后步进。",
+  "action.main.description": "轻点即跳回上一个窗口。按住可查看列表：再按一次向前循环（⇧Tab 后退），松开即切换。按住时输入可搜索，面板随即保持打开，直到按 Enter。",
   "action.main.mnemonic": "⌥Tab - 镜像 ⌘Tab，但用于窗口",
 
   "chooser.title": "切换窗口",
