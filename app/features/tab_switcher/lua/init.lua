@@ -238,14 +238,15 @@ local function jumperFor(ctx)
         cyclingChooser.armRelease(ctx, st.chooser, st, mod)
     end
 
-    local function showChooser()
+    -- `front` is the frontmost app's name, sampled when the action fired.
+    local function showChooser(front)
         -- Icons AND MRU rank resolve at SHOW time, so the order reflects the CURRENT
         -- state no matter which list is showing (cached, or one promoted from
         -- st.pending): a favicon that landed since upgrades its row, and the last
         -- jump's restamp floats that tab to the top. The ts refresh is load-bearing
         -- for the flick-to-previous gesture -- a promoted list carries the ts values
-        -- from when it was BUILT (possibly pre-jump), so without re-ranking here row
-        -- 2 would not be the tab you were just on.
+        -- from when it was BUILT (possibly pre-jump), so without re-ranking here the
+        -- preselected row would not be the tab you were just on.
         for _, c in ipairs(st.choices) do
             c.image = iconFor(c.subText, BUNDLE_BY_NAME[c.browser])
             c.ts = st.mru[c.browser][c.subText] or 0
@@ -255,8 +256,18 @@ local function jumperFor(ctx)
         st.chooser.setChoices(st.choices)
         st.chooser.setQuery(nil)
         st.chooser.show()
-        if #st.choices >= 2 then st.chooser.setSelectedRow(2) end
-        ctx.log("open: release-to-jump " .. (st.heldAtFire and ("armed (" .. st.cycleMod .. " down at fire)")
+        -- A tap lands on the tab you left. Row 1 is the newest stamp: when it
+        -- belongs to the browser in front it is taken to be the tab on screen, so
+        -- the tab you left is row 2; from any other app (or the other browser) it
+        -- is row 1. The guess misses when the tab on screen has no stamp: a
+        -- non-web page (new tab, favorites://) or a tab switched to within the
+        -- last poll.
+        local owner = st.choices[1] and st.choices[1].browser
+        local row = math.min((owner ~= nil and owner == front) and 2 or 1, #st.choices)
+        if row > 0 then st.chooser.setSelectedRow(row) end
+        ctx.log("open: row " .. row .. " preselected (front " .. tostring(front)
+            .. ", row 1 from " .. tostring(owner) .. "); release-to-jump "
+            .. (st.heldAtFire and ("armed (" .. st.cycleMod .. " down at fire)")
             or st.cycleMod and ("off (" .. st.cycleMod .. " up at fire)")
             or "off (trigger has no cycle modifier)"))
         armAutoJump()
@@ -265,6 +276,7 @@ local function jumperFor(ctx)
     function st.open(actionId)
         st.cycleMod = cycleModifier(ctx.actionTrigger(actionId))
         st.heldAtFire = st.cycleMod ~= nil and ctx.isModifierHeld(st.cycleMod)
+        local front = ctx.frontmostApp()
         if not st.chooser then
             st.chooser = ctx.chooser {
                 searchSubText = true,
@@ -301,7 +313,7 @@ local function jumperFor(ctx)
                     st.heldAtFire = false
                     ctx.log("cold open: " .. st.cycleMod .. " released while loading -- waiting for Enter")
                 end
-                showChooser()
+                showChooser(front)
             end)
         else
             -- Promote any completed background relist BEFORE showing, then show the
@@ -311,7 +323,7 @@ local function jumperFor(ctx)
             -- WITHOUT ever moving the live selection (stable-id resolution already
             -- makes a pick from a slightly-stale list land correctly).
             if st.pending then st.choices = st.pending; st.pending = nil end
-            showChooser()
+            showChooser(front)
             relist(function(choices) st.pending = choices end)
         end
     end
@@ -322,13 +334,18 @@ local function jumperFor(ctx)
     ctx.everySeconds(POLL_SECONDS, function()
         local front = ctx.frontmostApp()
         for _, b in ipairs(BROWSERS) do
-            if b.name == front then
+            if b.name ~= front then
+                -- Out of front: forget the last url, so coming back restamps the
+                -- tab on screen even when it is the same one. A tab the other
+                -- browser stamped in between would otherwise outrank it.
+                st.lastActive[b.name] = nil
+            elseif not st.urlReading[b.name] then
                 -- Async (a subprocess read -- the sync form blocked the main
                 -- thread for ~1s per call; see the seam comment in
                 -- Native+Browser).
                 --
-                -- SERIALIZED per browser, the same way relist guards itself with
-                -- st.refreshing. Without this the poll fires every POLL_SECONDS
+                -- SERIALIZED per browser (the urlReading test above), the same way
+                -- relist guards itself with st.refreshing. Without it the poll fires every POLL_SECONDS
                 -- while a read may live up to the runJXA watchdog, so a slow
                 -- browser accumulates concurrent subprocesses AND their answers can
                 -- land OUT OF ORDER -- an older url then wins the `~= lastActive`
@@ -336,7 +353,6 @@ local function jumperFor(ctx)
                 -- MRU ranking this poll exists to maintain. One in flight at a time
                 -- makes ordering impossible to violate; the callback always fires
                 -- (or is dropped wholesale on teardown), so the flag cannot stick.
-                if st.urlReading[b.name] then return end
                 st.urlReading[b.name] = true
                 ctx.browserActiveURL(b.name, function(url)
                     st.urlReading[b.name] = nil
@@ -349,7 +365,6 @@ local function jumperFor(ctx)
                         stamp(b.name, url)
                     end
                 end)
-                return
             end
         end
     end)

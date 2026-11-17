@@ -50,6 +50,7 @@ return {
 
         registry.setEnabled("tab_switcher", true)
 
+        fake.frontmost = "Google Chrome"   -- browsing in Chrome: row 1 (GitHub) is on screen
         fake.modifiers.alt = true
         fake.pressHotkey("tab", { "ctrl", "alt" })
         local tch = fake.visibleChooser()
@@ -149,6 +150,24 @@ return {
         fake.jumpUrlOverride = nil
         fake.modifiers.alt = false
 
+        -- A tap lands on the tab you left. Row 1 (Safari's Apple, the newest
+        -- stamp) is on screen only while Safari is in front; from a non-browser
+        -- app, or from the other browser, row 1 IS the tab you left, so the tap
+        -- lands there and not on the tab before it.
+        for _, front in ipairs({ "Finder", "Google Chrome" }) do
+            fake.frontmost = front
+            fake.modifiers.alt = true
+            fake.pressHotkey("tab", { "ctrl", "alt" })
+            local fch = fake.visibleChooser()
+            ok(fch and fch.choices[1].text == "[Safari] Apple" and fch.selectedRow == 1,
+                "with " .. front .. " in front the tap preselects row 1, the tab you left")
+            fake.modifiers.alt = false
+            fake.fireTimers("every", 0.1)
+            local j = fake.tabJumps[#fake.tabJumps]
+            ok(j.app == "Safari" and j.winId == 9,
+                "with " .. front .. " in front releasing jumps back to the tab you left")
+        end
+
         -- a fire with NO modifier down (menubar) never arms: the panel waits for
         -- Enter. cycleMod is still "alt" here -- it comes from the BOUND trigger --
         -- so only the fire-time held sample tells this apart from a tap.
@@ -180,6 +199,25 @@ return {
             "a tap released while tabs are still loading waits for Enter, no late jump")
         if cch then cch.userSelect(2) end
         ok(#fake.tabJumps == jumpsBefore + 1, "Enter then jumps from the cold-loaded panel")
+
+        -- Chrome (GitHub) -> Safari (Apple) -> back to the SAME Chrome tab: the
+        -- return restamps GitHub, so from Finder a tap goes back to GitHub, not
+        -- to the Safari tab visited in between.
+        fake.activeUrls["Google Chrome"] = "https://github.com/x"
+        fake.activeUrls["Safari"] = "https://apple.com/"
+        for _, front in ipairs({ "Google Chrome", "Safari", "Google Chrome" }) do
+            fake.clockOffset = fake.clockOffset + 10
+            fake.frontmost = front
+            fake.fireTimers("every", 3)
+        end
+        fake.frontmost = "Finder"
+        fake.modifiers.alt = true
+        fake.pressHotkey("tab", { "ctrl", "alt" })
+        local rch = fake.visibleChooser()
+        ok(rch and rch.choices[rch.selectedRow].text == "GitHub",
+            "returning to a browser's same tab restamps it, so it outranks the other browser's")
+        fake.modifiers.alt = false
+        fake.fireTimers("every", 0.1)
 
         registry.setEnabled("tab_switcher", false)
         ok(registry.liveHandleCount() == 0 and fake.liveHandles == 0, "clean after tab_switcher test")

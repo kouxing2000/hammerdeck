@@ -176,6 +176,7 @@ return {
             { title = "Q", url = "https://q/", winId = 1, tabIndex = 3, id = 3, visible = true },
         }, ["Safari"] = {} }
         registry.setEnabled("tab_switcher", true)
+        fake.frontmost = "Google Chrome"             -- browsing in Chrome: row 1 is on screen
         fake.pressHotkey("tab", { "ctrl", "alt" })   -- open1
         tch = fake.visibleChooser()
         ok(tch.choices[1].text == "C" and tch.choices[2].text == "P",
