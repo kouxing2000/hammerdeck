@@ -77,9 +77,9 @@ A feature ships **off** unless its row says *on by default* -- those work from a
 ### Switching & Search
 
 - **Command Palette** -- Fuzzy-search and run any action of any enabled feature from one keystroke. <sub>Reaches: runs other features.</sub>
-- **Window Switcher** -- Searchable Alt-Tab: switch windows across all apps, most recently used first.
+- **Window Switcher** -- Searchable ⌥Tab: switch windows across all apps, most recently used first.
 - **Tab Switcher** -- Searchable switcher across all Chrome + Safari tabs, most recently used first, with favicons. <sub>Reaches: reads browser tabs, network, reads/writes files.</sub>
-- **Quick Sites** -- Jump to a favorite site -- focuses its tab if it's already open, opens it if not. Per site, pick the browser, a Chrome profile, and whether it opens as a standalone app window, a fresh private window, or both. cmd+<number> jumps straight to a row in the picker, and every site is also a menubar row you can give its own shortcut. <sub>Reaches: reads browser tabs, network, reads/writes files.</sub>
+- **Quick Sites** -- Jump to a favorite site -- focuses its tab if it's already open, opens it if not. Per site, pick the browser, a Chrome profile, and whether it opens as a standalone app window, a fresh private window, or both. ⌘<number> jumps straight to a row in the picker, and every site is also a menubar row you can give its own shortcut. <sub>Reaches: reads browser tabs, network, reads/writes files.</sub>
 - **Clipboard History** -- Keeps a searchable history of copied text; pick an entry to paste it. Password-manager entries are never recorded. <sub>Reaches: types keystrokes, reads/writes files.</sub>
 - **App Launcher** -- Launch or focus any installed app from a searchable panel -- found by a plain disk scan, never Spotlight indexing. <sub>Reaches: sees installed apps.</sub>
 - **Memory Room** -- A memory palace for an app's many windows: open the room in an app and each of its windows keeps a spot in a room -- an illustrated room, or a photo of one you know -- so you find the one you need by where it lives, not by reading titles. Click a window to bring it forward; drag it to move its spot.

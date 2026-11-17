@@ -141,7 +141,10 @@ function adapter.bindHotkey(mods, key, fn, onRelease, shadow)
     -- Opt-in (fake.rejectHotkey): refuse a combo the way the real seam does when
     -- Carbon already holds it in this process -- it RAISES, before binding.
     if fake.rejectHotkey and fake.rejectHotkey(mods, key, shadow) then
-        error("bind_hotkey: could not register '" .. table.concat(mods, "+") .. "+" .. key .. "'", 0)
+        -- Same text as the seam (KeyGlyphs.prefix): it reaches Settings as a reason.
+        error("bind_hotkey: could not register '"
+            .. require("platform.triggers").glyph({ type = "hotkey", mods = mods, key = key })
+            .. "'", 0)
     end
     local h = { mods = mods, key = key, fn = fn, onRelease = onRelease,
                 stopped = false, parked = false }

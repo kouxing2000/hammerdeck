@@ -458,7 +458,7 @@ private struct GeneralSettingsDetail: View {
                 }
                 Toggle(Strings.t("settings.show_in_dock", default: "Show in Dock"), isOn: $showInDock)
                     .onChange(of: showInDock) { on in DockPreference.set(on); DockPreference.apply() }
-                Text(String(format: Strings.t("settings.dock_caption", default: "Keep a %@ icon in the Dock (and a Cmd-Tab entry); click it to open Home. Off = a pure menubar app."), AppInfo.displayName))
+                Text(String(format: Strings.t("settings.dock_caption", default: "Keep a %@ icon in the Dock (and a ⌘Tab entry); click it to open Home. Off = a pure menubar app."), AppInfo.displayName))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Picker(Strings.t("settings.appearance", default: "Appearance"), selection: $appearance) {

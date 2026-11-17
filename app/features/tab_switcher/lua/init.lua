@@ -43,6 +43,7 @@ local favicons = require("platform.favicons")
 -- Release-to-jump watches the modifier of the hotkey that fired this action
 -- (shared with window_switcher; nil when fired without a hotkey -> pick on Enter).
 local cycleModifier = require("platform.hotkeys").cycleModifier
+local modGlyphs = require("platform.hotkeys").modGlyphs
 -- Shared release-to-pick mechanics (also drives window_switcher).
 local cyclingChooser = require("platform.cyclingChooser")
 
@@ -230,7 +231,7 @@ local function jumperFor(ctx)
         -- Armed = releasing will jump; say so (otherwise the open path's
         -- "Search tabs" placeholder lies during a held-modifier preview).
         st.chooser.setPlaceholder(
-            ctx.t("chooser.releaseToJump", "Release %s to jump · type to filter · ⇧⇥ back", mod))
+            ctx.t("chooser.releaseToJump", "Release %s to jump · type to filter · ⇧⇥ back", modGlyphs({ mod })))
         cyclingChooser.armRelease(ctx, st.chooser, st, mod)
     end
 
@@ -275,7 +276,7 @@ local function jumperFor(ctx)
             -- Repeat invocation: cycle forward (backward is the panel's own
             -- shift+tab / option+arrows; the panel wraps the visible rows).
             st.chooser.setPlaceholder(st.cycleMod
-                and ctx.t("chooser.releaseToJump", "Release %s to jump · type to filter · ⇧⇥ back", st.cycleMod)
+                and ctx.t("chooser.releaseToJump", "Release %s to jump · type to filter · ⇧⇥ back", modGlyphs({ st.cycleMod }))
                 or ctx.t("chooser.pressEnter", "Press Enter to jump"))
             st.chooser.step(1)
             st.releaseGrace = 0   -- cycling expressed intent: release commits at once
@@ -361,7 +362,7 @@ return {
               .. "release once the panel shows to jump straight to the previous "
               .. "tab. Press again to cycle; ⇧Tab steps back.",
           defaultTrigger = { type = "hotkey", mods = { "ctrl", "alt" }, key = "tab" },
-          mnemonic = "⌃⌥Tab — the window-switch keys + Ctrl, for tabs",
+          mnemonic = "⌃⌥Tab — the window-switch keys + ⌃, for tabs",
           ---@param ctx Ctx
           run = function(ctx) with(ctx).open("open") end },
     },

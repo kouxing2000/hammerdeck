@@ -548,7 +548,7 @@
   "settings.daily_at": "每天于",
   "settings.default_app": "默认应用",
   "settings.default_with_label": "%@ (默认)",
-  "settings.dock_caption": "在程序坞中保留 %@ 图标 (以及 Cmd-Tab 项)；点击它可打开主页。关闭则成为纯菜单栏应用。",
+  "settings.dock_caption": "在程序坞中保留 %@ 图标 (以及 ⌘Tab 项)；点击它可打开主页。关闭则成为纯菜单栏应用。",
   "settings.editor_not_built": "(%@ 编辑器尚未实现)",
   "settings.event": "事件",
   "settings.extension_badge": "扩展",

@@ -466,7 +466,7 @@ return {
         { key = "dictApp", type = "appList", default = "", section = "Dictionary",
           label = "Custom dictionary app", defaultLabel = "macOS Dictionary",
           actionLabel = "Test",
-          hint = "The custom app must accept a paste (Cmd+V) into its search field." },
+          hint = "The custom app must accept a paste (⌘V) into its search field." },
         { key = "dictDelayMs", type = "int", default = 750, min = 100, max = 5000, section = "Dictionary",
           label = "Custom dict paste delay (ms)",
           hint = "Wait this long after the app focuses before pasting -- raise it if "

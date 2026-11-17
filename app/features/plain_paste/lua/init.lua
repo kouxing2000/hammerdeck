@@ -51,7 +51,7 @@ return {
         -- id "main" keeps the pre-multi-action stored trigger keys valid.
         { id = "main", label = "Paste as plain text", icon = "doc.on.clipboard",
           description = "Strip formatting from the clipboard text, then paste it "
-              .. "with a synthesized cmd+v.",
+              .. "with a synthesized ⌘V.",
           defaultTrigger = { type = "hotkey", mods = { "cmd", "shift" }, key = "v" },
           mnemonic = "⇧⌘V — the system's paste-and-match-style key",
           ---@param ctx Ctx
@@ -65,7 +65,7 @@ return {
               if not ctx.axTrusted() then
                   ctx.axPrompt()
                   ctx.alert(ctx.t("alert.cleaned",
-                      "Clipboard cleaned -- paste with cmd+v (grant Accessibility to paste automatically)"))
+                      "Clipboard cleaned -- paste with ⌘V (grant Accessibility to paste automatically)"))
                   return
               end
               -- The settle wait is load-bearing: the user is still holding

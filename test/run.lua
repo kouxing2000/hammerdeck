@@ -69,6 +69,10 @@ for _, case in ipairs(cases) do
     case.run(t)
     ok(fake.liveHandles == 0 and registry.liveHandleCount() == 0,
         case.id .. ": leaked no native handles")
+    local modLeaks = harness.takeModifierLeaks()
+    ok(#modLeaks == 0, case.id .. ": formatted no modifier config name into user text"
+        .. " (route it through hotkeys.modGlyphs)"
+        .. (#modLeaks > 0 and (" -- " .. table.concat(modLeaks, " | ")) or ""))
 end
 
 harness.report()

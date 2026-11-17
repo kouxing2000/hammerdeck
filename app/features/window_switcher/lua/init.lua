@@ -17,6 +17,7 @@
 -- Release-to-pick watches the modifier of the hotkey that fired this action
 -- (shared with tab_switcher; nil when fired without a hotkey -> pick on Enter).
 local cycleModifier = require("platform.hotkeys").cycleModifier
+local modGlyphs = require("platform.hotkeys").modGlyphs
 -- Shared release-to-pick mechanics (also drives tab_switcher).
 local cyclingChooser = require("platform.cyclingChooser")
 
@@ -147,7 +148,7 @@ local function jump(ctx)
         -- the visible rows. armRelease self-gates on the modifier.
         local mod = cycleModifier(ctx.actionTrigger("main"))
         st.chooser.setPlaceholder(mod
-            and ctx.t("chooser.release", "Release %s to switch · type to filter · ⇧⇥ back", mod)
+            and ctx.t("chooser.release", "Release %s to switch · type to filter · ⇧⇥ back", modGlyphs({ mod }))
             or ctx.t("chooser.pressEnter", "Press Enter to switch"))
         st.chooser.step(1)
         st.releaseGrace = 0   -- cycling expressed intent: release commits at once
@@ -237,7 +238,7 @@ local function jump(ctx)
         local mod = cycleModifier(ctx.actionTrigger("main"))
         if mod and ctx.isModifierHeld(mod) then
             st.chooser.setPlaceholder(
-                ctx.t("chooser.release", "Release %s to switch · type to filter · ⇧⇥ back", mod))
+                ctx.t("chooser.release", "Release %s to switch · type to filter · ⇧⇥ back", modGlyphs({ mod })))
             st.releaseGrace = 3
             cyclingChooser.armRelease(ctx, st.chooser, st, mod)
         end

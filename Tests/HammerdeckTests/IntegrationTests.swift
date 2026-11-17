@@ -287,7 +287,7 @@ final class IntegrationTests: XCTestCase {
     }
 
     /// Trigger-glyph rendering exists once per language (KeyGlyphs.swift on the
-    /// Swift side, triggers.lua's `glyph` on the Lua side -- the irreducible
+    /// Swift side, triggers.lua's `glyph` over hotkeys.modGlyphs on the Lua side -- the irreducible
     /// cross-language minimum after the Swift copies were merged, REFACTOR #1).
     /// This drives BOTH with the same specs and asserts they agree, so the two
     /// copies can't silently drift (a new named key, a reordered modifier).
@@ -348,7 +348,7 @@ final class IntegrationTests: XCTestCase {
         let c = try? host.lua.call("platform.triggers", "describe",
             [.table(["type": .string("chord"), "mods": .array([.string("cmd")]),
                      "key": .string("a"), "follows": .array([.string("b"), .string("c")])])]).first ?? nil
-        XCTAssertEqual(c as? String, "chord: cmd+a then b c", "nested array (follows) marshals")
+        XCTAssertEqual(c as? String, "chord: ⌘A then B C", "nested array (follows) marshals")
 
         // Multi-return: registry.runAction on an unknown feature returns
         // (false, reason) -- both results come back across the seam.

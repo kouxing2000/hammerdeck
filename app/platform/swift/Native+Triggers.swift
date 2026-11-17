@@ -64,7 +64,8 @@ extension Native {
             restore?()
             lua.releaseRef(ref)
             if hasRelease { lua.releaseRef(releaseRef) }
-            return luaError(L, "bind_hotkey: could not register '\(mods.joined(separator: "+"))+\(key)'")
+            // Glyphs: this text reaches Settings as the rebind refusal reason.
+            return luaError(L, "bind_hotkey: could not register '\(KeyGlyphs.prefix(mods, key))'")
         }
         let id = registerResource {
             unbind()
@@ -104,7 +105,7 @@ extension Native {
                                                     handler: { Native.shared.lua.callRef(ref) }) else {
             lua.releaseRef(ref)
             return luaError(L, "bind_chord: could not register chord "
-                + "'\(mods.joined(separator: "+"))+\(key) -> \(follows.joined(separator: " "))'")
+                + "'\(KeyGlyphs.prefix(mods, key)) -> \(follows.map(KeyGlyphs.glyph).joined(separator: " "))'")
         }
         let id = registerResource { ChordCenter.shared.unbind(chordId); Native.shared.lua.releaseRef(ref) }
         lua_pushinteger(L, lua_Integer(id))

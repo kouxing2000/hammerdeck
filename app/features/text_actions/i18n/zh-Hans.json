@@ -49,7 +49,7 @@
   "option.showDictionary.label": "显示词典",
   "option.showDictionary.section": "词典",
   "option.dictApp.label": "自定义词典应用",
-  "option.dictApp.hint": "自定义应用必须能接受粘贴 (Cmd+V) 到其搜索框中。",
+  "option.dictApp.hint": "自定义应用必须能接受粘贴 (⌘V) 到其搜索框中。",
   "option.dictApp.section": "词典",
   "option.dictApp.defaultLabel": "macOS 词典",
   "option.dictApp.actionLabel": "测试",

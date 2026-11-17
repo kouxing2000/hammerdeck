@@ -144,7 +144,11 @@ onto `platform.windows`, which the `window_*` features ride.
   argument order load-bearing, and no author knows which language needs a different
   one (Chinese wants "把 <display> 的壁纸设为 <color>"). One slot needs no number.
   Both rules are GATED (i18n_parity.lua + LocalizationTests), so a new feature that
-  breaks them fails the build. Get the current time only from
+  breaks them fails the build. **Text the app shows names a modifier key by its Mac
+  glyph** (⌥ ⌃ ⌘ ⇧), never by its config name (alt, ctrl, cmd): a runtime modifier
+  goes through `hotkeys.modGlyphs`, static copy writes the glyph;
+  `test/cases/_integration/modifier_glyphs.lua` and run.lua's per-case modifier
+  tripwire enforce it. Get the current time only from
   `ctx.now()` (never bare `os.time()`/`os.date()`, which read the uncontrolled
   wall clock and tests can't drive); `os.date`/`os.time` are fine for FORMATTING
   or decomposing a time you already got from `ctx.now()`. (Exception: a
