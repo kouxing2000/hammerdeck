@@ -319,6 +319,7 @@ enum DeveloperSectionDisclosure {
 /// the next render. @State seeds from the live prefs on appear.
 private struct GeneralSettingsDetail: View {
     @ObservedObject var store: SettingsStore
+    @ObservedObject private var hyper = CapsHyperTap.shared
     /// The live sidebar search text. The two developer sections below are
     /// collapsed by default, and search does NOT filter this pane -- it only
     /// decides whether the General row appears in the sidebar (see
@@ -497,6 +498,16 @@ private struct GeneralSettingsDetail: View {
                 Text(Strings.t("settings.caps_hyper_caption", default: "Hold Caps Lock as the ⌘⌥⌃ Hyper modifier so Hyper shortcuts are a one-key press. Double-tap Caps Lock for its normal lock. Remaps Caps Lock and needs Accessibility."))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if hyper.isPausedForSecureInput {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(CapsHyperTap.secureInputPauseTitle, systemImage: "exclamationmark.circle")
+                            .fontWeight(.semibold)
+                        Text(hyper.secureInputPauseHelp)
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if !behaviorPreferences.isEmpty {
                 Section(Strings.t("settings.behavior", default: "Behavior")) {

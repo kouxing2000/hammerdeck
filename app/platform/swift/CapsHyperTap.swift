@@ -1,5 +1,6 @@
 import AppKit
-import Carbon.HIToolbox   // kVK_F18
+import Carbon.HIToolbox   // kVK_F18, IsSecureEventInputEnabled
+import Combine
 import CoreGraphics
 import IOKit
 import IOKit.hidsystem    // IOHID{Get,Set}ModifierLockState, kIOHIDCapsLockState
@@ -42,12 +43,20 @@ import IOKit.hidsystem    // IOHID{Get,Set}ModifierLockState, kIOHIDCapsLockStat
 /// for a head-inserted .cgSessionEventTap, but it is empirical. Bind Hyper+Space
 /// (command_palette) and confirm Caps+Space opens the palette.
 @MainActor
-final class CapsHyperTap {
+final class CapsHyperTap: ObservableObject {
     static let shared = CapsHyperTap()
     private init() {}
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var secureInputTimer: Timer?
+    @Published private(set) var isPausedForSecureInput = false
+    /// The app in FRONT when Secure Input came on -- the only thing macOS records
+    /// (`kCGSSessionSecureInputPID`), and NOT necessarily the app that turned it
+    /// on: measured, a background process enabling it is recorded as whatever app
+    /// was frontmost. So the copy says "came on while X was in front", never
+    /// "X holds it". nil when Secure Input is off or the PID is not an app.
+    @Published private(set) var secureInputFrontApp: String?
     fileprivate var f18Held = false
     // Double-tap detection (timestamps are CGEvent nanoseconds since boot).
     fileprivate var f18DownTimestamp: UInt64 = 0
@@ -75,6 +84,25 @@ final class CapsHyperTap {
     fileprivate nonisolated static let f18KeyCode = CGKeyCode(kVK_F18)   // 79
 
     var isEnabled: Bool { tap != nil }
+
+    static var secureInputPauseTitle: String {
+        Strings.t("hyper.secure_input_paused", default: "Caps as Hyper paused by Secure Input")
+    }
+
+    /// What still works, and what ends the pause. Secure Input starves every
+    /// keyboard event tap but not Carbon `RegisterEventHotKey`, which is what
+    /// HotkeyCenter and ChordCenter use -- so the real ⌘⌥⌃ chord keeps firing.
+    /// It does NOT promise the pause ends by itself: an app can hold Secure
+    /// Input for hours (Terminal's Secure Keyboard Entry, a leaky password field).
+    var secureInputPauseHelp: String {
+        guard let app = secureInputFrontApp else {
+            return Strings.t("hyper.secure_input_help",
+                             default: "Hyper shortcuts still work if you press ⌘⌥⌃ yourself. Caps comes back once Secure Input ends: leave the password field, or turn off Secure Keyboard Entry in the app using it.")
+        }
+        return String(format: Strings.t("hyper.secure_input_help_app",
+                                        default: "Secure Input came on while %@ was in front. Hyper shortcuts still work if you press ⌘⌥⌃ yourself. Caps comes back once Secure Input ends: leave the password field, or turn off Secure Keyboard Entry in the app using it."),
+                      app)
+    }
 
     /// Caps is down right now, acting as Hyper. The live modifier state never
     /// shows ⌘⌥⌃ for it -- the tap ORs them onto the OTHER keys' events -- so a
@@ -115,10 +143,21 @@ final class CapsHyperTap {
         source = src
         CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
+        refreshSecureInputStatus()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshSecureInputStatus() }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        secureInputTimer = timer
         return true
     }
 
     func disable() {
+        secureInputTimer?.invalidate()
+        secureInputTimer = nil
+        if isPausedForSecureInput { isPausedForSecureInput = false }
+        if secureInputFrontApp != nil { secureInputFrontApp = nil }
         // The tap exists exactly when this process issued the remap write (enable()
         // sets both together), so it is also the ownership test for the clear.
         let applied = tap != nil
@@ -134,6 +173,43 @@ final class CapsHyperTap {
         lastTapTimestamp = 0
         cancelAndHideLegend()
         if applied { Self.remapCapsToF18(false) }
+    }
+
+    private func refreshSecureInputStatus() {
+        let paused = IsSecureEventInputEnabled()
+        // Re-read on every paused tick, not only on the edge: the PID is a separate
+        // registry value with no promise it lands by the time the flag reads true,
+        // so a single read at the edge could miss it for the whole pause.
+        // Set BEFORE the pause flag, whose subscribers render the help text.
+        let front = paused ? Self.secureInputFrontAppName() : nil
+        if front != secureInputFrontApp { secureInputFrontApp = front }
+        guard paused != isPausedForSecureInput else { return }
+        if paused {
+            // Secure Input can hide the key-up for a Caps hold in progress.
+            f18Held = false
+            lastTapTimestamp = 0
+            cancelAndHideLegend()
+        }
+        isPausedForSecureInput = paused
+        Native.shared.seamLog("Caps Hyper Secure Input active: \(paused)"
+                              + (paused ? ", front app at the time: \(front ?? "unknown")" : ""))
+    }
+
+    /// The console session's `kCGSSessionSecureInputPID`, as an app name. It lives
+    /// on the registry ROOT (`IOService:/` does not carry `IOConsoleUsers`), one
+    /// entry per login session, so pick this user's. A kernel registry read, not
+    /// IPC to another process -- safe on the 1s poll.
+    private static func secureInputFrontAppName() -> String? {
+        let root = IORegistryGetRootEntry(kIOMainPortDefault)
+        guard root != 0 else { return nil }
+        defer { IOObjectRelease(root) }
+        guard let users = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString,
+                                                          kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [[String: Any]],
+              let mine = users.first(where: { ($0["kCGSSessionUserIDKey"] as? Int) == Int(getuid()) }),
+              let pid = (mine["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value, pid > 0
+        else { return nil }
+        return NSRunningApplication(processIdentifier: pid)?.localizedName
     }
 
     /// Re-arm after the system parks the tap (timeout / heavy input burst).

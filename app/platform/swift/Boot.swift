@@ -265,7 +265,11 @@ enum CapsHyperPreference {
         set(on)
         apply()
         if on {
-            if CapsHyperTap.shared.isEnabled {
+            if CapsHyperTap.shared.isPausedForSecureInput {
+                Toast.show(title: CapsHyperTap.secureInputPauseTitle,
+                           text: CapsHyperTap.shared.secureInputPauseHelp,
+                           centered: true, seconds: 6)
+            } else if CapsHyperTap.shared.isEnabled {
                 Toast.show(title: "Caps Lock → Hyper",
                            text: "Caps Lock now acts as ⌘⌥⌃. Double-tap Caps for normal Caps Lock.",
                            centered: true, seconds: 3)
