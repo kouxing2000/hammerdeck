@@ -214,7 +214,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ github.ref_name }}"
+          TAG="$GITHUB_REF_NAME"
 
           # Which tier actually shipped -- asked of the ARTIFACT, not of whether a
           # secret was set. A stapled ticket is the exact property that decides
@@ -249,13 +249,24 @@ jobs:
           # own assignment it aborts the step, which is the whole point.
           if [ "$TIER" = B ]; then
             NOTES="$(scripts/release-notes.py "$TAG")"
+          else
+            NOTES="$UNSIGNED_NOTE"
           fi
 
           # Idempotent: `gh release create` hard-fails with "a release with the same
           # tag name already exists", so re-running a tag after fixing something
           # downstream threw away a completed build (and, now, a completed
           # notarization). Upload into the existing release instead.
-          if gh release view "$TAG" > /dev/null 2>&1; then
+          if PRERELEASE="$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)"; then
+            # A promoted build stays immutable even after it leaves the feed.
+            if [ "$PRERELEASE" = false ]; then
+              echo "$TAG is a published release -- keeping its asset and channel"
+              if [ "$TIER" = B ]; then
+                gh release edit "$TAG" --notes "$NOTES"
+              fi
+              exit 0
+            fi
+            [ "$PRERELEASE" = true ] || exit 1
             # An asset the live feed already signs for must NOT be replaced.
             # Every enclosure resolves here, so a rebuild of the same commit --
             # which differs only by notarization timestamps, usually at an
@@ -293,31 +304,15 @@ jobs:
             if [ "$REPLACE_ASSET" = 1 ]; then
               echo "release $TAG exists -- replacing its assets"
               gh release upload "$TAG" dist/Hammerdeck-*.dmg --clobber
+            elif [ "$TIER" = A ]; then
+              echo "Ignoring unsigned rebuild -- the live asset is still signed"
+              exit 0
             fi
-            # The marking has to be re-applied here too: a re-run that degrades to
-            # Tier A would otherwise drop an unsigned build into a release still
-            # presenting itself as the signed one.
-            if [ "$TIER" = A ]; then
-              gh release edit "$TAG" --prerelease --notes "$UNSIGNED_NOTE"
-            else
-              # The notes are re-applied on a re-run for the same reason the
-              # marking is: the tag is the source, so a run after correcting an
-              # annotation must carry the correction. It is also the only route
-              # by which a release published without notes ever gets them.
-              #
-              # `--prerelease=false` because this branch is the REPAIR path: if
-              # the first run degraded to Tier A it created the release marked
-              # prerelease, and a re-run that now produces a notarized build must
-              # clear that too -- otherwise the fixed release stays flagged and
-              # excluded from Latest, half-repaired.
-              gh release edit "$TAG" --notes "$NOTES" --prerelease=false
-            fi
-          elif [ "$TIER" = A ]; then
-            gh release create "$TAG" dist/Hammerdeck-*.dmg \
-              --title "$TAG" --prerelease --notes "$UNSIGNED_NOTE"
+            gh release edit "$TAG" --notes "$NOTES"
           else
+            # Only publish.yml promotes a candidate to Latest, after production.
             gh release create "$TAG" dist/Hammerdeck-*.dmg \
-              --title "$TAG" --notes "$NOTES"
+              --title "$TAG" --prerelease --notes "$NOTES"
           fi
 
       # The rig's archive has to be anonymously downloadable before the feed can
