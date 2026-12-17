@@ -42,8 +42,12 @@ extension Native {
 
     // MARK: - Clipboard
 
+    // Integration tests own a named pasteboard, including for menu actions
+    // that indirectly read or replace the clipboard.
+    var pasteboard: NSPasteboard { pasteboardOverride ?? .general }
+
     func pasteboardRead(_ L: OpaquePointer?) -> Int32 {
-        if let s = NSPasteboard.general.string(forType: .string) {
+        if let s = pasteboard.string(forType: .string) {
             lua_pushstring(L, s)
         } else {
             lua_pushnil(L)
@@ -53,7 +57,7 @@ extension Native {
 
     func pasteboardWrite(_ L: OpaquePointer?) -> Int32 {
         guard let s = LuaState.string(L, 1) else { return luaError(L, "pasteboard_write: string required") }
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         pb.clearContents()
         pb.setString(s, forType: .string)
         return 0
@@ -73,7 +77,7 @@ extension Native {
             return luaError(L, "pasteboard_write_concealed: string required")
         }
         let marker = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         pb.clearContents()
         pb.declareTypes([.string, marker], owner: nil)
         pb.setString(s, forType: .string)
@@ -99,10 +103,16 @@ extension Native {
     // Lets a history poller detect changes WITHOUT reading the contents, and
     // skip entries the source marked as secrets.
     func pasteboardInfo(_ L: OpaquePointer?) -> Int32 {
-        let pb = NSPasteboard.general
-        let concealed = pb.types?.contains { Native.concealedTypes.contains($0.rawValue) } ?? false
+        let pb = pasteboard
+        let change = pb.changeCount
+        let types = pb.types
+        guard pb.changeCount == change else {
+            lua_pushnil(L)
+            return 1
+        }
+        let concealed = types?.contains { Native.concealedTypes.contains($0.rawValue) } ?? true
         lua_createtable(L, 0, 2)
-        lua_pushinteger(L, lua_Integer(pb.changeCount)); lua_setfield(L, -2, "change")
+        lua_pushinteger(L, lua_Integer(change));         lua_setfield(L, -2, "change")
         lua_pushboolean(L, concealed ? 1 : 0);           lua_setfield(L, -2, "concealed")
         return 1
     }

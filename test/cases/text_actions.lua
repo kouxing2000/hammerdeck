@@ -26,6 +26,7 @@ return {
 
         registry.register(require("features.text_actions"))
         registry.setEnabled("text_actions", true)
+        fake.frontmostId, fake.focusedWid = "test.editor", 41
 
         -- A chat window's conversation as one comparable line: "role: text | ...".
         local function said(c)
@@ -35,13 +36,50 @@ return {
         end
 
         local function invokeOnSelection(text)
-            fake.pasteboard = nil
             fake.pressHotkey("o")
             local last = fake.keyEvents[#fake.keyEvents]
             ok(last.key == "c" and last.mods[1] == "cmd", "invocation synthesizes cmd+c")
-            fake.pasteboard = text            -- the "copied selection" arrives
+            fake.copyText(text)
             fake.fireTimers("after", 0.15)    -- the settle timer reads it
         end
+
+        fake.copyText("https://example.test/page")
+        fake.pressHotkey("o")
+        fake.fireTimers("after", 0.15)
+        ok(#fake.openedUrls == 0 and not fake.openDialog(), "failed Copy cannot open an old URL")
+        invokeOnSelection("https://example.test/page")
+        ok(#fake.openedUrls == 1, "a fresh Copy with identical text is valid")
+        fake.pressHotkey("o")
+        fake.copyText("secret", true)
+        fake.fireTimers("after", 0.15)
+        ok(not fake.openDialog() and #fake.httpRequests == 0, "concealed text stays out of the picker")
+        fake.axTrusted = false
+        local keyCount = #fake.keyEvents
+        fake.pressHotkey("o")
+        fake.copyText("https://unexpected.test")
+        fake.fireTimers("after", 0.15)
+        ok(#fake.keyEvents == keyCount and #fake.openedUrls == 1, "denied Copy leaves no pending read")
+        fake.axTrusted = true
+        fake.pressHotkey("o")
+        fake.focusedWid = 42
+        fake.copyText("https://unexpected.test")
+        fake.fireTimers("after", 0.15)
+        ok(#fake.openedUrls == 1, "another window's copy cannot open a URL")
+        fake.focusedWid = 41
+
+        local function copyDuringFocusQuery()
+            local adapter = fake.adapter
+            local focused = adapter.focusedWindowWid
+            adapter.focusedWindowWid = function()
+                adapter.focusedWindowWid = focused
+                fake.copyText("https://mid-query.test")
+                return focused()
+            end
+        end
+        copyDuringFocusQuery()
+        fake.pressHotkey("o")
+        fake.fireTimers("after", 0.15)
+        ok(#fake.openedUrls == 1, "a copy while resolving the source window is not the selection")
 
         -- a URL selection opens directly, no picker
         invokeOnSelection("  https://example.test/page  ")
@@ -91,8 +129,22 @@ return {
         ok(fake.alerts[#fake.alerts]:match("Could not open the dictionary app") ~= nil,
             "an unresolvable dict app alerts")
         fake.uninstalledApps = nil
+        fake.launchErrors["com.youdao.dict"] = "refused"
+        invokeOnSelection("test")
+        fake.openDialog().choose("Dictionary")
+        local beforeDict = #fake.keyEvents
+        fake.fireTimers("after", 0.75)
+        ok(#fake.keyEvents == beforeDict and fake.alerts[#fake.alerts]:match("Could not open"),
+            "asynchronous dictionary launch refusal sends no input")
+        fake.launchErrors["com.youdao.dict"] = nil
+        invokeOnSelection("test")
+        fake.openDialog().choose("Dictionary")
+        beforeDict = #fake.keyEvents
+        fake.fireTimers("after", 0.75)
+        ok(#fake.keyEvents == beforeDict, "a launched dictionary still in the background gets no keystrokes")
         invokeOnSelection("ubiquitous")
         fake.openDialog().choose("Dictionary")
+        fake.frontmostId = "com.youdao.dict"
         fake.fireTimers("after", 0.75)
         ok(fake.launchedApps[#fake.launchedApps] == "com.youdao.dict",
             "custom dict app launched/focused by bundle id")
@@ -108,6 +160,7 @@ return {
         ok(fake.pasteboard == "peace", "test pastes the fixed word 'peace'")
         ok(registry.runOptionAction("text_actions", "nope") == false, "an unknown option-action is refused")
         fake.settings["hammerdeck.opt.text_actions.dictApp"] = nil
+        fake.frontmostId = "test.editor"
 
         -- a key present but NOT yet validated still shows no AI entries (gating is on
         -- the validated flag, not key presence).
@@ -144,6 +197,28 @@ return {
         local refineBanner = fake.banners[#fake.banners]
         ok(refineBanner.text == "AI: Refine …" and refineBanner.stopped,
             "a banner shows while the request runs and goes when the reply lands")
+
+        for _, change in ipairs({ "app", "window", "clipboard", "unresolved", "mid-query" }) do
+            invokeOnSelection("draft")
+            fake.deferAsync = true
+            fake.openDialog().choose("AI: Refine")
+            local keys, requests = #fake.keyEvents, #fake.httpRequests
+            if change == "app" then fake.frontmostId = "test.other"
+            elseif change == "window" then fake.focusedWid = 42
+            elseif change == "clipboard" then fake.copyText("new clip")
+            elseif change == "mid-query" then copyDuringFocusQuery()
+            else fake.focusedWid = 0 end
+            local generation = fake.pasteboardChange + (change == "mid-query" and 1 or 0)
+            fake.deliverAsync()
+            fake.deferAsync = false
+            local late = fake.openChat()
+            ok(late and said(late) == "user: draft | assistant: REFINED" and not late.busy
+                and #fake.httpRequests == requests, change .. ": reply shown once without resending")
+            ok(#fake.keyEvents == keys and fake.pasteboardChange == generation,
+                change .. ": delayed edit leaves focus and clipboard alone")
+            late.close()
+            fake.frontmostId, fake.focusedWid = "test.editor", 41
+        end
 
         -- the per-action system prompt is editable: a custom aiRefinePrompt is what gets sent
         fake.settings["hammerdeck.opt.text_actions.aiRefinePrompt"] = "Make it pirate-speak."

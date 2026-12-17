@@ -92,16 +92,30 @@ local AI_ACTIONS = {
 local function lookupInDict(ctx, word)
     local app = ctx.opt("dictApp")   -- a bundle id, or "" for macOS Dictionary
     if app and app ~= "" then
-        if not ctx.launchOrFocusApp(app) then
+        local before = ctx.pasteboardInfo()
+        local function failed()
             ctx.alert(ctx.t("alert.noDictApp", "Could not open the dictionary app -- re-pick it in Settings"))
-            return
         end
-        ctx.afterSeconds(ctx.opt("dictDelayMs") / 1000, function()
-            ctx.keyStroke({ "cmd" }, "a")
-            ctx.pasteboardWrite(word)
-            ctx.keyStroke({ "cmd" }, "v")
-            ctx.keyStroke({}, "return")
+        if not before then return end
+        local found = ctx.launchOrFocusApp(app, function(launched)
+            if not launched then return failed() end
+            -- Launch completion can precede the first window. If already focused,
+            -- pin that window across the configured settle delay.
+            local wid = ctx.frontmostAppInfo().bundleId == app and ctx.window.focusedWid() or 0
+            ctx.afterSeconds(ctx.opt("dictDelayMs") / 1000, function()
+                local current = ctx.pasteTarget()
+                if not current or current.app ~= app or current.wid == 0
+                    or (wid ~= 0 and current.wid ~= wid) or current.change ~= before.change then
+                    ctx.log("dictionary: focus or clipboard changed, skipped input")
+                    return
+                end
+                if not ctx.keyStroke({ "cmd" }, "a") then return end
+                ctx.pasteboardWrite(word)
+                ctx.keyStroke({ "cmd" }, "v")
+                ctx.keyStroke({}, "return")
+            end)
         end)
+        if not found then failed() end
     else
         ctx.openURL("dict://" .. urls.encodeComponent(word))
     end
@@ -228,28 +242,6 @@ local function requestAI(ctx, what, messages, cb)
     end)
 end
 
--- An EDITING action: send the selection, paste the reply back over it. A banner
--- shows while the request runs, and a toast says where the reply went -- over
--- read-only text the paste does nothing, and the clipboard still holds it.
----@param ctx Ctx
-local function pasteAI(ctx, entry, content, systemPrompt)
-    local label = ctx.t("action." .. entry.id, entry.label)
-    local banner = ctx.banner(label .. " …")
-    requestAI(ctx, entry.id, {
-        { role = "system", content = systemPrompt },
-        { role = "user",   content = content },
-    }, function(reply, failure)
-        banner.stop()
-        if not reply then
-            ctx.alert(failure)
-            return
-        end
-        pasteBack(ctx, reply)
-        ctx.log("ai " .. entry.id .. ": pasted back")
-        ctx.alert(ctx.t("alert.pasted", "%s: pasted, and on your clipboard", label))
-    end)
-end
-
 -- A READING action: the reply opens in a chat window (ctx.chat), where the
 -- conversation shows as bubbles. It opens on the request -- what the user typed
 -- for it (translate's target, free ask's instruction) over the selection's
@@ -262,7 +254,8 @@ end
 -- reply still in flight.
 ---@param ctx Ctx
 ---@param request string|nil
-local function openChat(ctx, entry, content, systemPrompt, request)
+---@param initialReply string|nil
+local function openChat(ctx, entry, content, systemPrompt, request, initialReply)
     local label = ctx.t("action." .. entry.id, entry.label)
     ---@type ChatMessage[]
     local messages = {
@@ -316,8 +309,40 @@ local function openChat(ctx, entry, content, systemPrompt, request)
             chat = nil
         end,
     }
-    send()
+    if initialReply then
+        messages[#messages + 1] = { role = "assistant", content = initialReply }
+        turns[#turns + 1] = { role = "assistant", text = initialReply }
+        replies = 1
+    else
+        send()
+    end
     show()
+end
+
+-- An EDITING action: send the selection, paste the reply back over it. A banner
+-- shows while the request runs, and a toast says where the reply went -- over
+-- read-only text the paste does nothing, and the clipboard still holds it.
+---@param ctx Ctx
+local function pasteAI(ctx, entry, content, systemPrompt, target)
+    local label = ctx.t("action." .. entry.id, entry.label)
+    local banner = ctx.banner(label .. " …")
+    requestAI(ctx, entry.id, {
+        { role = "system", content = systemPrompt },
+        { role = "user",   content = content },
+    }, function(reply, failure)
+        banner.stop()
+        if not reply then
+            ctx.alert(failure)
+            return
+        end
+        if not ctx.canPaste(target) then
+            ctx.log("ai " .. entry.id .. ": target changed, showing reply in chat")
+            return openChat(ctx, entry, content, systemPrompt, nil, reply)
+        end
+        pasteBack(ctx, reply)
+        ctx.log("ai " .. entry.id .. ": pasted back")
+        ctx.alert(ctx.t("alert.pasted", "%s: pasted, and on your clipboard", label))
+    end)
 end
 
 -- Build the picker from the enabled toggles: base transforms, plus AI entries
@@ -352,8 +377,12 @@ end
 -- in place; AI entries (translate/freeAsk prompt for input first) send to
 -- OpenAI. The dispatch the audit called the natural extraction.
 ---@param ctx Ctx
-local function runEntry(ctx, content, entry)
+local function runEntry(ctx, content, entry, target)
     local id = entry.id
+    if (id == "lowercase" or id == "uppercase" or id == "calculate") and not ctx.canPaste(target) then
+        ctx.log("transform: target changed, skipped paste")
+        return
+    end
     if id == "lowercase" then
         pasteBack(ctx, content:lower())
     elseif id == "uppercase" then
@@ -399,7 +428,7 @@ local function runEntry(ctx, content, entry)
     elseif entry.chat then
         openChat(ctx, entry, content, ctx.opt(entry.promptOpt))
     elseif entry.promptOpt then
-        pasteAI(ctx, entry, content, ctx.opt(entry.promptOpt))
+        pasteAI(ctx, entry, content, ctx.opt(entry.promptOpt), target)
     end
 end
 
@@ -407,7 +436,7 @@ end
 -- for Accessibility if that's why); a URL opens directly; otherwise offer the
 -- transform picker and dispatch the choice.
 ---@param ctx Ctx
-local function actOnSelection(ctx, content)
+local function actOnSelection(ctx, content, target)
     if content == "" then
         local trusted = ctx.axTrusted()
         ctx.log("nothing selected (Accessibility granted: " .. tostring(trusted) .. ")")
@@ -444,7 +473,7 @@ local function actOnSelection(ctx, content)
         onChoose = function(choice)
             local entry = choice and byId[choice]
             ctx.log("picker: " .. (entry and entry.id or "dismissed"))
-            if entry then runEntry(ctx, content, entry) end
+            if entry then runEntry(ctx, content, entry, target) end
         end,
     }
 end
@@ -533,14 +562,17 @@ return {
             mnemonic = "O — act On the selection",
             ---@param ctx Ctx
             run = function(ctx)
-                -- Capture the selection (cmd+C), then act on it once it has
-                -- reached the clipboard. The body lives in the module-level
-                -- helpers above (pasteBack / requestAI / buildPicker / runEntry /
-                -- actOnSelection) -- this closure is just the copy + handoff.
-                ctx.keyStroke({ "cmd" }, "c")
+                local target = ctx.pasteTarget()
+                if not target then return end
+                if not ctx.keyStroke({ "cmd" }, "c") then return end
                 ctx.afterSeconds(COPY_SETTLE_SECONDS, function()
-                    local raw = ctx.pasteboardRead()
-                    actOnSelection(ctx, raw and raw:match("^%s*(.-)%s*$") or "")
+                    local raw, info = ctx.pasteboardSnapshot(target.change)
+                    local current = raw and ctx.pasteTarget()
+                    if not current or current.change ~= info.change
+                        or current.app ~= target.app or current.wid ~= target.wid then
+                        return actOnSelection(ctx, "", target)
+                    end
+                    actOnSelection(ctx, raw:match("^%s*(.-)%s*$"), current)
                 end)
             end,
         },

@@ -229,13 +229,21 @@ return {
         ok(fake.liveUsageWidget().screen == 2, "screen option moves the widget immediately")
         fake.settings["hammerdeck.opt.usage_stats.screen"] = nil
 
-        -- retention: month dirs older than keepMonths are swept (once per day)
+        -- A shared month can contain both kinds of usage CSV and unrelated files.
         local oldMonth = os.date("%Y-%m", fake.now() - 100 * 86400)   -- >3 months back
         local oldFile = "/fake/data/usage/" .. oldMonth .. "/" .. oldMonth .. "-15-apps.csv"
         fake.files[oldFile] = "app,context,seconds\nOldApp,,999\n"
+        local prefix = "/fake/data/usage/" .. oldMonth .. "/"
+        local sessions = prefix .. oldMonth .. "-15.csv"
+        local other = prefix .. oldMonth .. "-16.csv"
+        fake.files[sessions] = "wake_time,sleep_time,duration_min\n09:00:00,10:00:00,60\n"
+        fake.files[other] = "account,amount\nOther,100\n"
+        fake.files[prefix .. "letter.txt"] = "keep"
         fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = 2
         fake.fireTimers("every", 600)   -- flush cadence runs the daily sweep
-        ok(fake.files[oldFile] == nil, "retention sweep deletes months past the keep window")
+        ok(not fake.files[oldFile] and not fake.files[sessions], "both expired usage CSV types are swept")
+        ok(fake.files[other] and fake.files[prefix .. "letter.txt"] == "keep",
+            "same-name CSV with another header and unrelated documents survive")
         ok(fake.files[appsCsv] ~= nil, "the current month survives the sweep")
         fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = nil
 
@@ -312,7 +320,12 @@ return {
             fake.settings["hammerdeck.opt.usage_stats.trackSafariSite"] = nil
         end
 
+        fake.files[oldFile] = "app,context,seconds\nOldApp,,999\n"
+        fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = 2
         registry.setEnabled("usage_stats", false)
+        ok(not fake.files[oldFile] and fake.files[other] and fake.files[prefix .. "letter.txt"] == "keep",
+            "stop-time flush also preserves unrelated data while expiring the matching file")
+        fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = nil
         fake.settings["hammerdeck.opt.usage_stats.dir"] = nil
         ok(registry.liveHandleCount() == 0 and fake.liveHandles == 0, "usage_stats live service leaks nothing")
 

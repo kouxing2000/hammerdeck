@@ -53,6 +53,32 @@ return {
         ok(hist:find("an ordinary note", 1, true) ~= nil,
             "...while the ordinary clip that preceded it is still there")
 
+        registry.register(require("features.plain_paste"))
+        registry.setEnabled("plain_paste", true)
+        fake.axTrusted = false
+        local generation = fake.pasteboardChange
+        registry.runAction("plain_paste", "main")
+        fake.fireTimers("every", 0.8)
+        ok(fake.pasteboardChange > generation and fake.pasteboard == pw and fake.pasteboardConcealed,
+            "Plain Paste preserves concealment even without permission to synthesize Paste")
+        ok(fake.files[histPath] == hist, "Plain Paste cannot put the generated password into history")
+        fake.axTrusted = true
+
+        local adapter = require("platform.adapter")
+        local read = adapter.pasteboardRead
+        adapter.pasteboardRead = function()
+            fake.copyText("marked midway", true)
+            return read()
+        end
+        fake.copyText("ordinary")
+        fake.fireTimers("every", 0.8)
+        ok(fake.files[histPath] == hist, "a marked clip arriving during a history read stays private")
+        fake.copyText("ordinary")
+        registry.runAction("plain_paste", "main")
+        adapter.pasteboardRead = read
+        ok(fake.pasteboardConcealed and fake.pasteboard == "marked midway",
+            "Plain Paste discards a torn snapshot")
+        registry.setEnabled("plain_paste", false)
         registry.setEnabled("password_generator", false)
         registry.setEnabled("clipboard_history", false)
 

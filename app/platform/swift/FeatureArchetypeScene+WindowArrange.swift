@@ -199,6 +199,7 @@ struct WindowSwapArchetypeScene: View {
 
 /// A tinted mini window (title bar with traffic-light dots) -- the swap and
 /// spread scenes, whose windows need a per-window tint.
+@MainActor
 private func miniWindow(_ tint: Color) -> some View {
     VStack(spacing: 0) {
         HStack(spacing: 3) {

@@ -39,6 +39,8 @@ local REFRESH_SECONDS     = 60        -- widget refresh cadence
 local CONTEXT_SECONDS     = 30        -- poll for tab/project switches (donor)
 local MIN_SESSION_SECONDS = 30        -- ignore rapid wake/sleep blips
 local MIN_ENTRY_SECONDS   = 30        -- drop sub-30s apps from the CSV
+local APPS_HEADER = "app,context,seconds"
+local SESSIONS_HEADER = "wake_time,sleep_time,duration_min"
 local TOP_APPS            = 5         -- widget shows this many rows
 local TOP_CONTEXTS        = 3         -- context sub-rows per app (donor)
 local IDLE_POLL_SKIP      = 5 * 60    -- skip context polling while idle
@@ -170,7 +172,7 @@ local function start(ctx)
             rows[#rows + 1] = { app = app or key, context = context or "", secs = secs }
         end
         table.sort(rows, function(a, b) return a.secs > b.secs end)
-        local out = { "app,context,seconds" }
+        local out = { APPS_HEADER }
         for _, r in ipairs(rows) do
             if r.secs >= MIN_ENTRY_SECONDS then
                 out[#out + 1] = store.csvField(r.app) .. "," .. store.csvField(r.context)
@@ -258,9 +260,8 @@ local function start(ctx)
     end
     shared.snapshot = snapshot
 
-    -- Retention: delete month dirs older than keepMonths (0 = keep forever).
-    -- Runs at most once per day, piggybacked on the flush cadence. Deletion
-    -- goes through the CURATED removeSubdir (base must be under home).
+    -- The storage root may be shared. Only expire files matching both our
+    -- daily layout and the header written for that kind of record.
     local function sweepRetention()
         local keep = ctx.opt("keepMonths")
         if not keep or keep <= 0 then return end
@@ -270,7 +271,14 @@ local function start(ctx)
         for k = keep, keep + 23 do
             local m = { year = t.year, month = t.month - k, day = 1, hour = 12 }
             local ym = os.date("%Y-%m", os.time(m))
-            ctx.removeSubdir(base, ym)
+            local headers = {}
+            local days = os.date("*t", os.time({ year = t.year, month = t.month - k + 1, day = 0 })).day
+            for day = 1, days do
+                local date = string.format("%s-%02d", ym, day)
+                headers[date .. ".csv"] = SESSIONS_HEADER
+                headers[date .. "-apps.csv"] = APPS_HEADER
+            end
+            ctx.removeSubdir(base, ym, headers)
         end
     end
 
@@ -360,7 +368,7 @@ local function start(ctx)
         rollover()
         ctx.mkdir(monthDir(sessionDay))
         if not ctx.fileExists(sessionsPath(sessionDay)) then
-            ctx.fileAppend(sessionsPath(sessionDay), "wake_time,sleep_time,duration_min")
+            ctx.fileAppend(sessionsPath(sessionDay), SESSIONS_HEADER)
         end
         ctx.fileAppend(sessionsPath(sessionDay),
             os.date("%H:%M:%S", now - dur) .. "," .. os.date("%H:%M:%S", now)

@@ -6,19 +6,9 @@
 -- release the cycle modifier to jump. Selecting activates the browser,
 -- raises the window, and switches to the tab.
 --
--- MRU: every 3s the active browser tab's URL is stamped (real web pages only --
--- favorites://, chrome://, error pages never rank); stamps persist to
--- <dataDir>/tab_switcher/mru.json (pruned at 30 days) so the ordering
--- survives restarts. After a jump the landed URL is stamped immediately.
---
--- Favicons: cached as <cacheDir>/favicons/<domain>.png and shown next to
--- tabs; missing ones are fetched in the background and appear on the NEXT
--- open. Chrome's local icon DB is tried first (the donor's mechanism: REAL
--- icons, offline, covers sites that declare icons only via <link rel>),
--- then the site's own /favicon.ico for whatever Chrome doesn't know (no
--- third-party service ever sees the browsing domains). Cached files are
--- magic-byte checked before use, so an HTML 200-for-404 page never renders
--- as an icon.
+-- Rank recent web tabs in memory for this enable session. Safari exposes no
+-- private-window flag, so it uses only the app icon. Normal Chrome tabs can
+-- use the shared favicon cache and its background fetcher.
 --
 -- Donor quirks dropped: the pinned "Filter Tabs" row (typing already
 -- filters) and Chrome shortcut-app windows (invisible windows are skipped,
@@ -35,9 +25,8 @@ for _, b in ipairs(BROWSERS) do BUNDLE_BY_NAME[b.name] = b.bundle end
 -- frontmost-app read; the AppleScript url read runs ONLY while a browser is
 -- frontmost, so the shorter interval costs nothing when not browsing.
 local POLL_SECONDS = 3
-local PRUNE_AGE = 30 * 24 * 3600
+local MAX_STAMPS = 512
 
-local json = require("platform.json")
 local getDomain = require("platform.urls").getDomain
 local favicons = require("platform.favicons")
 -- Release-to-jump watches the modifier of the hotkey that fired this action
@@ -50,7 +39,7 @@ local cyclingChooser = require("platform.cyclingChooser")
 ---@param ctx Ctx
 local function jumperFor(ctx)
     local st = {
-        mru = {},          -- browser name -> { url -> ts }
+        mru = {},          -- browser name -> { url -> visit sequence }
         choices = nil,     -- the list currently shown / shown next (stable per open)
         pending = nil,     -- fresh list staged by a background relist, for the NEXT open
         chooser = nil,
@@ -62,55 +51,28 @@ local function jumperFor(ctx)
         heldAtFire = false, -- was cycleMod down when the action fired (set per open)
     }
 
-    local dataDir = ctx.dataDir() .. "/tab_switcher"
-    local mruPath = dataDir .. "/mru.json"
-    local fav = favicons.new(ctx)   -- shared favicon cache (see platform.favicons)
+    local fav = favicons.new(ctx)
+    for _, b in ipairs(BROWSERS) do st.mru[b.name] = {} end
 
-    -- MRU persistence ---------------------------------------------------------
-
-    local function loadMru()
-        local body = ctx.fileRead(mruPath)
-        local doc = body and json.decode(body) or nil
-        local now = ctx.now()
-        for _, b in ipairs(BROWSERS) do
-            local m = doc and doc[b.name] or {}
-            local kept = {}
-            for url, ts in pairs(m) do
-                -- The scheme check also self-cleans junk stamped before the
-                -- guard in stamp() existed (favorites://, safari-resource:).
-                if type(ts) == "number" and now - ts <= PRUNE_AGE
-                    and url:find("^https?://") then
-                    kept[url] = ts
-                end
-            end
-            st.mru[b.name] = kept
-        end
-    end
-
-    local function saveMru()
-        local s = json.encode(st.mru)
-        if s then
-            ctx.mkdir(dataDir)
-            ctx.fileWrite(mruPath, s)
-        end
-    end
-
+    -- Bound memory even if the switcher polls for months between opens.
+    -- Sequence numbers also break ties between jumps in the same second.
+    local recent, sequence = {}, 0
     local function stamp(browser, url)
-        if not url or url == "" then return end
-        -- Web pages only, by SCHEME: favorites://, chrome://, safari-resource:
-        -- error pages etc. must never earn an MRU rank. Deliberately NOT
-        -- getDomain (it also rejects localhost -- a dev's http://localhost:3000
-        -- is a real page and must keep ranking).
-        if not url:find("^https?://") then return end
-        st.mru[browser][url] = ctx.now()
-        saveMru()
+        if not url or not url:find("^https?://") then return end
+        sequence = sequence + 1
+        local slot = (sequence - 1) % MAX_STAMPS + 1
+        local old = recent[slot]
+        if old and st.mru[old.browser][old.url] == sequence - MAX_STAMPS then
+            st.mru[old.browser][old.url] = nil
+        end
+        recent[slot] = { browser = browser, url = url }
+        st.mru[browser][url] = sequence
     end
 
-    -- Favicons: a "file:<domain>.png" icon token when cached, else the browser's
-    -- app icon. `fav.prefetch` fills the shared cache (Chrome's icon DB first,
-    -- then /favicon.ico) -- see platform.favicons.
-    local function iconFor(url, bundle)
-        return fav.iconFor(url, ctx.appIcon(bundle))
+    local function iconFor(url, browser)
+        local icon = ctx.appIcon(BUNDLE_BY_NAME[browser])
+        if browser == "Google Chrome" then return fav.iconFor(url, icon) end
+        return icon
     end
 
     -- Choices -----------------------------------------------------------------
@@ -144,7 +106,7 @@ local function jumperFor(ctx)
                         out[#out + 1] = {
                             text = title,
                             subText = tab.url,
-                            image = iconFor(tab.url, b.bundle),
+                            image = iconFor(tab.url, b.name),
                             browser = b.name,
                             -- Stable identity for re-resolution at pick time:
                             -- Chrome's tab id survives reorder / close-before /
@@ -178,8 +140,10 @@ local function jumperFor(ctx)
         buildChoices(function(choices)
             st.refreshing = false
             local urls = {}
-            for _, c in ipairs(choices) do urls[#urls + 1] = c.subText end
-            fav.prefetch(urls)
+            for _, c in ipairs(choices) do
+                if c.browser == "Google Chrome" then urls[#urls + 1] = c.subText end
+            end
+            if #urls > 0 then fav.prefetch(urls) end
             apply(choices)
         end)
     end
@@ -197,17 +161,12 @@ local function jumperFor(ctx)
             choice.tabIndex or 0,
             function(url, via)
                 if not url then
-                    -- The tab is genuinely gone since listing: stage a relist for the
-                    -- next open and say so. Log the DOMAIN only -- a full url (incognito
-                    -- included) must not land in the on-disk logs.
-                    ctx.log(string.format("jump miss (moved/closed): %s %s",
-                        choice.browser, getDomain(choice.subText) or "?"))
+                    ctx.log("jump miss (moved/closed): " .. choice.browser)
                     ctx.alert(ctx.t("alert.tabMoved", "That tab moved -- try again"))
                     relist(function(choices) st.pending = choices end)
                     return
                 end
-                ctx.log(string.format("jump ok via %s (%s): %s", choice.browser,
-                    via or "?", getDomain(url) or "?"))
+                ctx.log(string.format("jump ok via %s (%s)", choice.browser, via or "?"))
                 stamp(choice.browser, url)   -- MRU rank; showChooser re-ranks from it
                 -- `and d` first: getDomain returns nil for anything it will not
                 -- vouch for (localhost, a port, an IPv6 literal), and two nils
@@ -248,7 +207,7 @@ local function jumperFor(ctx)
         -- from when it was BUILT (possibly pre-jump), so without re-ranking here the
         -- preselected row would not be the tab you were just on.
         for _, c in ipairs(st.choices) do
-            c.image = iconFor(c.subText, BUNDLE_BY_NAME[c.browser])
+            c.image = iconFor(c.subText, c.browser)
             c.ts = st.mru[c.browser][c.subText] or 0
         end
         sortChoices(st.choices)
@@ -330,7 +289,6 @@ local function jumperFor(ctx)
 
     -- Service: MRU poll -------------------------------------------------------
 
-    loadMru()
     ctx.everySeconds(POLL_SECONDS, function()
         local front = ctx.frontmostApp()
         for _, b in ipairs(BROWSERS) do
@@ -368,7 +326,7 @@ local function jumperFor(ctx)
             end
         end
     end)
-    ctx.log("started (MRU entries loaded)")
+    ctx.log("started")
 
     return st
 end

@@ -91,11 +91,10 @@ local function start(ctx)
     end
 
     local function poll()
-        local info = ctx.pasteboardInfo()
-        if not info or info.change == st.lastChange then return end
+        local text, info = ctx.pasteboardSnapshot(st.lastChange)
+        if not info then return end
         st.lastChange = info.change
-        if info.concealed then return end   -- password managers etc: never record
-        record(ctx.pasteboardRead())
+        record(text)
     end
 
     -- One-line preview for the chooser row.
@@ -128,8 +127,9 @@ local function start(ctx)
                     record(text)                 -- selection bumps it to front
                     ctx.pasteboardWrite(text)
                     if ctx.opt("pasteOnSelect") then
+                        local target = ctx.pasteTarget()
                         ctx.afterSeconds(PASTE_SETTLE, function()
-                            ctx.keyStroke({ "cmd" }, "v")
+                            if ctx.canPaste(target) then ctx.keyStroke({ "cmd" }, "v") end
                         end)
                     end
                 end,

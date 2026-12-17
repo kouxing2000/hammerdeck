@@ -329,34 +329,53 @@ extension Native {
         return 1
     }
 
-    // remove_subdir(base, relpath) -> bool. CURATED delete: removes base/relpath
-    // only when `base` resolves INSIDE the user's home tree and `relpath` is a
-    // safe relative path (non-empty, no leading slash, no `..`). The retention
-    // sweep's tool, never a general rm -- a base outside home (e.g. an external
-    // backup volume) is refused, so the sweep simply no-ops there rather than
-    // risk deleting a system path. Subsumes the old dataDir-only delete: callers
-    // pass dataDir (or any configured durable dir under home) as `base`.
+    // Retention operates on direct children only. Pin the opened month so
+    // a symlink cannot redirect a read or an unlink into another directory.
     func removeSubdir(_ L: OpaquePointer?) -> Int32 {
         guard let base = LuaState.string(L, 1), let rel = LuaState.string(L, 2),
-              base.hasPrefix("/"), !base.contains(".."),
-              !rel.isEmpty, !rel.hasPrefix("/"), !rel.contains("..") else {
-            return luaError(L, "remove_subdir: absolute base + safe relative path required")
-        }
-        // Resolve symlinks on BOTH sides before the containment test -- a lexical
-        // (standardized-only) check would let a base symlinked out of home (e.g.
-        // ~/.computer-usage -> /Volumes/ext) pass and then delete off-tree.
-        let home = URL(fileURLWithPath: NSHomeDirectory())
-            .resolvingSymlinksInPath().standardizedFileURL.path
-        let baseURL = URL(fileURLWithPath: base)
-            .resolvingSymlinksInPath().standardizedFileURL
-        guard baseURL.path == home || baseURL.path.hasPrefix(home + "/") else {
-            lua_pushboolean(L, 0)   // base outside home: refuse, no-op
+              base.hasPrefix("/"), !base.contains(".."), Self.simpleName(rel),
+              let headers = LuaState.any(L, 3) as? [String: String], !headers.isEmpty else {
+            lua_pushboolean(L, 0)
             return 1
         }
-        let target = baseURL.appendingPathComponent(rel)
-        let ok = (try? FileManager.default.removeItem(at: target)) != nil
-        lua_pushboolean(L, ok ? 1 : 0)
+        let removed = Self.expireFiles(base: base, directory: rel, headers: headers)
+        lua_pushboolean(L, removed ? 1 : 0)
         return 1
+    }
+
+    private static func simpleName(_ s: String) -> Bool {
+        !s.isEmpty && s != "." && s != ".." && !s.contains("/")
+    }
+
+    private static func expireFiles(base: String, directory: String, headers: [String: String]) -> Bool {
+        let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
+        let root = URL(fileURLWithPath: base).resolvingSymlinksInPath().standardizedFileURL.path
+        guard root == home || root.hasPrefix(home + "/") else { return false }
+        let parent = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard parent >= 0 else { return false }
+        defer { close(parent) }
+        let dir = openat(parent, directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dir >= 0 else { return false }
+        defer { close(dir) }
+
+        var removed = false
+        for (name, header) in headers where simpleName(name) && !header.isEmpty {
+            let fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            var file = stat(), current = stat()
+            guard fstat(fd, &file) == 0, file.st_mode & S_IFMT == S_IFREG,
+                  file.st_nlink == 1 else { continue }
+            let expected = Array((header + "\n").utf8)
+            var bytes = [UInt8](repeating: 0, count: expected.count)
+            guard read(fd, &bytes, expected.count) == expected.count, bytes == expected,
+                  fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  current.st_ino == file.st_ino, current.st_dev == file.st_dev else { continue }
+            if unlinkat(dir, name, 0) == 0 { removed = true }
+        }
+        // AT_REMOVEDIR fails on non-empty directories, including hidden files.
+        if removed { _ = unlinkat(parent, directory, AT_REMOVEDIR) }
+        return removed
     }
 
     // MARK: - Disk / Trash (rule-effect system actions)

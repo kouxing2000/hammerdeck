@@ -889,37 +889,47 @@ final class IntegrationTests: XCTestCase {
     // reads it via ctx.getState, fetched choices parse from state, and editing the
     // credential re-locks (clears the flag).
     func testValidationGatingStateRoundTrip() {
-        let validatedKey = "hammerdeck.state.text_actions.openaiKey__validated"
-        let modelsKey = "hammerdeck.state.text_actions.openaiKey__models"
-        guard let secret = OptionInfo(
-            ["key": "openaiKey", "type": "secret", "label": "k", "validate": "openai"]) else {
-            return XCTFail("could not build a validatable secret OptionInfo")
-        }
+        let fid = "ittest.\(UUID().uuidString)"
+        let validatedKey = "hammerdeck.state.\(fid).openaiKey__validated"
+        let modelsKey = "hammerdeck.state.\(fid).openaiKey__models"
         defer {
             UserDefaults.standard.removeObject(forKey: validatedKey)
             UserDefaults.standard.removeObject(forKey: modelsKey)
-            host.store.resetOption("text_actions", secret)
         }
 
-        XCTAssertFalse(host.store.isValidated("text_actions", "openaiKey"),
+        XCTAssertFalse(host.store.isValidated(fid, "openaiKey"),
                        "unset -> not validated")
 
         // The durable flag the host writes on success; the feature reads the SAME
         // key via ctx.getState (adapter.getSetting proves the round-trip).
         UserDefaults.standard.set(true, forKey: validatedKey)
-        XCTAssertTrue(host.store.isValidated("text_actions", "openaiKey"))
+        XCTAssertTrue(host.store.isValidated(fid, "openaiKey"))
         XCTAssertEqual(
             eval("return require('platform.adapter').getSetting('\(validatedKey)', false)") as? Bool,
             true, "the feature reads the validated flag through the seam")
 
         // Fetched choices parse from the JSON the host stores.
         UserDefaults.standard.set("[\"gpt-4o\",\"gpt-4o-mini\"]", forKey: modelsKey)
-        XCTAssertEqual(host.store.fetchedChoices("text_actions", "openaiKey"),
+        XCTAssertEqual(host.store.fetchedChoices(fid, "openaiKey"),
                        ["gpt-4o", "gpt-4o-mini"], "fetched model list parses from state")
+    }
 
-        // Editing the credential re-locks the gate.
-        host.store.setOptionValue("text_actions", secret, "sk-new")
-        XCTAssertFalse(host.store.isValidated("text_actions", "openaiKey"),
+    func testEditingCredentialRelocksGate() throws {
+        try requireUITests()
+        let fid = "ittest.\(UUID().uuidString)"
+        let validatedKey = "hammerdeck.state.\(fid).openaiKey__validated"
+        guard let secret = OptionInfo(
+            ["key": "openaiKey", "type": "secret", "label": "k", "validate": "openai"]) else {
+            return XCTFail("could not build a validatable secret OptionInfo")
+        }
+        defer {
+            host.store.resetOption(fid, secret)
+            UserDefaults.standard.removeObject(forKey: validatedKey)
+        }
+        UserDefaults.standard.set(true, forKey: validatedKey)
+        XCTAssertTrue(host.store.isValidated(fid, "openaiKey"))
+        host.store.setOptionValue(fid, secret, "sk-new")
+        XCTAssertFalse(host.store.isValidated(fid, "openaiKey"),
                        "editing the key clears the validated flag")
     }
 
@@ -1363,17 +1373,30 @@ final class IntegrationTests: XCTestCase {
                        "HAMMERDECK_NO_FIRSTRUN suppresses the greeting (CI / smoke)")
     }
 
-    func testMenuQuickTriggerRunsTheAction() {
+    @discardableResult
+    private func isolatedPasteboard() throws -> NSPasteboard {
+        let pb = NSPasteboard.withUniqueName()
+        Native.shared.pasteboardOverride = pb
+        addTeardownBlock {
+            await MainActor.run {
+                Native.shared.pasteboardOverride?.releaseGlobally()
+                Native.shared.pasteboardOverride = nil
+            }
+        }
+        pb.clearContents()
+        try XCTSkipUnless(pb.setString("fixture", forType: .string),
+                          "the test session has no writable pasteboard service")
+        return pb
+    }
+
+    func testMenuQuickTriggerRunsTheAction() throws {
+        let pb = try isolatedPasteboard()
         // The menubar quick-trigger path: store.runAction -> registry.runAction
         // -> the feature's run(ctx), end to end on the real bridge.
         host.store.setEnabled("plain_paste", true)
         UserDefaults.standard.removeObject(forKey: "hammerdeck.opt.plain_paste.mode")
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
         defer {
             host.store.setEnabled("plain_paste", false)
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
         }
         pb.clearContents()
         pb.setString("   from the menu   ", forType: .string)
@@ -1384,7 +1407,8 @@ final class IntegrationTests: XCTestCase {
         // tears the pending timer down long before it could fire.
     }
 
-    func testMenuQuickTriggerCountsAsTheUsersOwnFire() {
+    func testMenuQuickTriggerCountsAsTheUsersOwnFire() throws {
+        try isolatedPasteboard()
         // A menu-bar run is the user's own pick, so with feature statistics on it
         // counts -- the store must mark it (registry.runAction's byUser), which the
         // Lua case cannot see because it passes the mark itself.
@@ -1512,16 +1536,15 @@ final class IntegrationTests: XCTestCase {
         pumpAppEvents(0.1)
     }
 
-    func testPasteboardBridge() {
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
-        defer {
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
-        }
+    func testPasteboardBridge() throws {
+        let pb = try isolatedPasteboard()
 
         eval("require('platform.adapter').pasteboardWrite('hammerdeck-it'); return true")
         XCTAssertEqual(pb.string(forType: .string), "hammerdeck-it")
+        XCTAssertEqual(eval("return require('platform.adapter').pasteboardInfo().concealed") as? Bool, false)
+        eval("require('platform.adapter').pasteboardWriteConcealed('synthetic'); return true")
+        XCTAssertTrue(pb.types?.contains(.init("org.nspasteboard.ConcealedType")) == true)
+        XCTAssertEqual(eval("return require('platform.adapter').pasteboardInfo().concealed") as? Bool, true)
 
         pb.clearContents()
         pb.setString("  abc  ", forType: .string)
@@ -1700,6 +1723,53 @@ final class IntegrationTests: XCTestCase {
         eval("_G.itDP = nil; _G.itDPpick = nil; return true")
     }
     #endif
+
+    func testRetentionOnlyExpiresMatchingRegularFiles() throws {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: TestHost.repoRoot)
+            .appendingPathComponent(".build/retention-\(UUID().uuidString)")
+        try XCTSkipUnless(root.resolvingSymlinksInPath().path.hasPrefix(NSHomeDirectory() + "/"),
+                          "retention is restricted to storage under home")
+        let month = root.appendingPathComponent("2025-02")
+        try fm.createDirectory(at: month, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let csv = Data("app,context,seconds\nExample,,100\n".utf8)
+        let owned = month.appendingPathComponent("2025-02-01-apps.csv")
+        let other = month.appendingPathComponent("2025-02-02-apps.csv")
+        let outside = root.appendingPathComponent("other")
+        let link = month.appendingPathComponent("2025-02-03-apps.csv")
+        try csv.write(to: owned)
+        try Data("unrelated".utf8).write(to: other)
+        try csv.write(to: outside)
+        try fm.createSymbolicLink(at: link, withDestinationURL: outside)
+        let sweep = """
+        local headers = {}
+        for d = 1, 3 do headers['2025-02-0' .. d .. '-apps.csv'] = 'app,context,seconds' end
+        return require('platform.adapter').removeSubdir([[\(root.path)]], '2025-02', headers)
+        """
+        XCTAssertEqual(eval(sweep) as? Bool, true)
+        XCTAssertFalse(fm.fileExists(atPath: owned.path))
+        XCTAssertEqual(try Data(contentsOf: other), Data("unrelated".utf8))
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: link.path), outside.path)
+        XCTAssertEqual(try Data(contentsOf: outside), csv)
+        XCTAssertEqual(eval(sweep) as? Bool, false)
+
+        let saved = root.appendingPathComponent("saved")
+        try fm.moveItem(at: month, to: saved)
+        try csv.write(to: saved.appendingPathComponent(owned.lastPathComponent))
+        try fm.createSymbolicLink(at: month, withDestinationURL: saved)
+        XCTAssertEqual(eval(sweep) as? Bool, false)
+        XCTAssertEqual(try Data(contentsOf: owned), csv)
+        try fm.removeItem(at: month)
+        try csv.write(to: month)
+        XCTAssertEqual(eval(sweep) as? Bool, false)
+        XCTAssertEqual(try Data(contentsOf: month), csv)
+        try fm.removeItem(at: month)
+        try fm.createDirectory(at: month, withIntermediateDirectories: false)
+        try csv.write(to: owned)
+        XCTAssertEqual(eval(sweep) as? Bool, true)
+        XCTAssertFalse(fm.fileExists(atPath: month.path))
+    }
 
     func testDataDirAndAppTrackingBridge() {
         let dir = eval("return require('platform.adapter').dataDir()") as? String
@@ -3527,14 +3597,11 @@ final class IntegrationTests: XCTestCase {
         try XCTSkipUnless(canDeliverSynthesizedHotkeys(),
             "this environment cannot deliver synthesized hotkeys (grant Accessibility to the terminal running `swift test`)")
 
+        let pb = try isolatedPasteboard()
         host.store.setEnabled("plain_paste", true)
         UserDefaults.standard.removeObject(forKey: "hammerdeck.opt.plain_paste.mode")
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
         defer {
             host.store.setEnabled("plain_paste", false)
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
         }
 
         pb.clearContents()
@@ -3578,6 +3645,7 @@ final class IntegrationTests: XCTestCase {
         try XCTSkipUnless(canDeliverSynthesizedHotkeys(),
             "this environment cannot deliver synthesized hotkeys (grant Accessibility to the terminal running `swift test`)")
 
+        let pb = try isolatedPasteboard()
         host.store.setEnabled("plain_paste", true)
         UserDefaults.standard.removeObject(forKey: "hammerdeck.opt.plain_paste.mode")
         // Bind the action to a chord: ⌘⇧A, then B.
@@ -3586,13 +3654,9 @@ final class IntegrationTests: XCTestCase {
             TriggerSpec(type: "chord", mods: ["cmd", "shift"], key: "a", follows: ["b"]))
         XCTAssertNil(bindErr)
 
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
         defer {
             host.store.clearTrigger("plain_paste", "main")
             host.store.setEnabled("plain_paste", false)
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
         }
         pb.clearContents()
         pb.setString("  padded text  ", forType: .string)
@@ -3638,16 +3702,13 @@ final class IntegrationTests: XCTestCase {
         try XCTSkipUnless(canDeliverSynthesizedHotkeys(),
             "this environment cannot deliver synthesized hotkeys (grant Accessibility to the terminal running `swift test`)")
 
+        let pb = try isolatedPasteboard()
         host.store.setEnabled("plain_paste", true)
         UserDefaults.standard.removeObject(forKey: "hammerdeck.opt.plain_paste.mode")
 
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
         defer {
             host.store.clearTrigger("plain_paste", "main")
             host.store.setEnabled("plain_paste", false)
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
         }
 
         let src = CGEventSource(stateID: .hidSystemState)

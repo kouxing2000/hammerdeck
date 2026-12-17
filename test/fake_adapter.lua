@@ -1083,12 +1083,13 @@ end
 
 fake.removedSubdirs = {}   -- recorded removeSubdir calls
 
-function adapter.removeSubdir(base, rel)
+function adapter.removeSubdir(base, rel, headers)
     fake.removedSubdirs[#fake.removedSubdirs + 1] = { base = base, rel = rel }
     local prefix = base .. "/" .. rel
     local removed = false
-    for path in pairs(fake.files) do
-        if path == prefix or path:sub(1, #prefix + 1) == prefix .. "/" then
+    for name, header in pairs(headers or {}) do
+        local path = prefix .. "/" .. name
+        if fake.files[path] and fake.files[path]:match("^([^\n]*)\n") == header then
             fake.files[path] = nil
             removed = true
         end

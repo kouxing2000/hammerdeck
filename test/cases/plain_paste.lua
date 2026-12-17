@@ -15,6 +15,7 @@ return {
 
         registry.register(require("features.plain_paste"))
         registry.setEnabled("plain_paste", true)
+        fake.frontmostId, fake.focusedWid = "test.editor", 41
 
         -- plainText mode: trims (and the string round-trip strips formatting)
         fake.settings["hammerdeck.opt.plain_paste.mode"] = "plainText"
@@ -46,6 +47,11 @@ return {
         fake.fireTimers("after", 0.5)
         local pasteKey = fake.keyEvents[#fake.keyEvents]
         ok(pasteKey.key == "v" and pasteKey.mods[1] == "cmd", "then pastes (cmd+v)")
+        ok(#fake.keyEvents == keysBefore + 1, "only the latest generation is pasted")
+        fake.pressHotkey("v")
+        fake.focusedWid = 42
+        fake.fireTimers("after", 0.5)
+        ok(#fake.keyEvents == keysBefore + 1, "plain paste cancels on a window change")
 
         -- the "type" action types the cleaned clipboard as keystrokes
         fake.pasteboard = "  secret token\n"

@@ -51,8 +51,7 @@ extension Native {
     // will not run (an Xcode flagged version-too-low for this macOS), and asking
     // it to open the bundle is the only way to get its reason. WITHOUT one the
     // caller acts on `ok` alone, and must keep hearing false for such an app --
-    // text_actions would otherwise type a paste + Return into whatever app is
-    // frontmost, and a rule would log a refused launch as fired.
+    // otherwise a rule would log a refused launch as fired.
     func launchOrFocusApp(_ L: OpaquePointer?) -> Int32 {
         guard let bundleId = LuaState.string(L, 1) else {
             lua_pushboolean(L, 0)
@@ -509,6 +508,10 @@ extension Native {
           var wins = app.windows();
           for (var wi = 0; wi < wins.length; wi++) {
             var win = wins[wi];
+            // Require an explicit normal Chrome window before reading even its title.
+            if ("\(app)" === "Google Chrome") {
+              try { if (win.mode() !== "normal") { continue; } } catch (e) { continue; }
+            }
             var winId = 0, visible = true, name = "";
             // Chrome's JXA returns window/tab ids as STRINGS -- normalize to numbers
             // so the JSON carries numeric ids (Lua integers) and focus can compare
@@ -517,11 +520,6 @@ extension Native {
             try { visible = win.visible(); } catch (e) {}
             try { name = win.name() || ""; } catch (e) {}
             if (!name || name.length === 0) { visible = false; }
-            // PRIVACY: never enumerate incognito Chrome tabs (mirrors the guard in
-            // browser_active_url). Safari exposes no per-window private flag, so it
-            // cannot be filtered here -- documented as a best-effort gap.
-            var mode = ""; try { mode = win.mode(); } catch (e) {}
-            if (mode === "incognito") { continue; }
             var tabs = [];
             try { tabs = win.tabs(); } catch (e) {}
             for (var ti = 0; ti < tabs.length; ti++) {
@@ -620,10 +618,9 @@ extension Native {
           try { wins = app.windows(); } catch (e) {}
           for (var wi = 0; wi < wins.length; wi++) {
             var win = wins[wi];
-            // PRIVACY (defense in depth): never resolve into an incognito window --
-            // symmetric with browser_list_tabs, which no longer lists those tabs.
-            var m = ""; try { m = win.mode(); } catch (e) {}
-            if (m === "incognito") { continue; }
+            if (!isSafari) {
+              try { if (win.mode() !== "normal") { continue; } } catch (e) { continue; }
+            }
             var wid = -1;
             // Chrome's JXA returns ids as STRINGS -> Number() so === compares to the
             // numeric wantId / winId (a string would never match a number literal).
@@ -760,8 +757,7 @@ extension Native {
                 var wins = app.windows();
                 if (wins.length === 0) { return ""; }
                 var win = wins[0];
-                var mode = ""; try { mode = win.mode(); } catch (e) {}
-                if (mode === "incognito") { return ""; }
+                try { if (win.mode() !== "normal") { return ""; } } catch (e) { return ""; }
                 var u = ""; try { u = win.activeTab().url() || ""; } catch (e) {}
                 return u;
               }

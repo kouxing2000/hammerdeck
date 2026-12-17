@@ -893,12 +893,10 @@ function adapter.mkdir(path)
     return native.mkdir(path)
 end
 
--- Delete `base/rel` -- the retention sweep's curated tool; there is
--- deliberately no general delete. `base` must resolve inside the user's home
--- tree (a path outside it is refused), `rel` is relative with no traversal.
--- Pass dataDir() for app-internal data, or a feature's configured durable dir.
-function adapter.removeSubdir(base, rel)
-    return native.remove_subdir(base, rel) == true
+-- Expire matching files in a direct child of a home-tree directory. The
+-- filename -> first line map is mandatory. Never remove a non-empty directory.
+function adapter.removeSubdir(base, rel, headers)
+    return native.remove_subdir(base, rel, headers) == true
 end
 
 -- Plain text file helpers. Implemented with Lua's io here IN THE ADAPTER (the

@@ -734,7 +734,7 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     function ctx.dataDir()                return adapter.dataDir() end
     function ctx.homeDir()                return adapter.homeDir() end
     function ctx.mkdir(path)              return adapter.mkdir(path) end
-    function ctx.removeSubdir(base, rel)  return adapter.removeSubdir(base, rel) end
+    function ctx.removeSubdir(base, rel, headers) return adapter.removeSubdir(base, rel, headers) end
     function ctx.fileRead(path)           return adapter.fileRead(path) end
     function ctx.fileWrite(path, text)    return adapter.fileWrite(path, text) end
     function ctx.fileAppend(path, line)   return adapter.fileAppend(path, line) end
@@ -749,6 +749,32 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     -- on the marker this sets.
     function ctx.pasteboardWriteConcealed(text) adapter.pasteboardWriteConcealed(text) end
     function ctx.pasteboardInfo()      return adapter.pasteboardInfo() end
+    -- Check the generation on both sides of a possibly lazy pasteboard read.
+    -- Pollers and selection capture skip unchanged or marked text without reading it.
+    function ctx.pasteboardSnapshot(previous, allowConcealed)
+        local info = adapter.pasteboardInfo()
+        if not info or info.change == previous then return end
+        if info.concealed and not allowConcealed then return nil, info end
+        local text = adapter.pasteboardRead()
+        local after = adapter.pasteboardInfo()
+        if after and after.change == info.change and after.concealed == info.concealed then
+            return text, info
+        end
+    end
+
+    -- A timer, chooser or network reply can outlive the paste destination.
+    -- Window IDs are zero when Accessibility cannot resolve the target.
+    function ctx.pasteTarget()
+        -- The cross-process window query can block. Discard the entire sample
+        -- if the clipboard or front app changed while waiting for it.
+        local before = adapter.pasteboardInfo()
+        local app = ctx.frontmostAppInfo().bundleId
+        local wid = ctx.window.focusedWid()
+        if not before or app ~= ctx.frontmostAppInfo().bundleId then return nil end
+        local after = adapter.pasteboardInfo()
+        if not after or after.change ~= before.change then return nil end
+        return { app = app, wid = wid, change = after.change }
+    end
 
     -- network / files / wallpaper -----------------------------------------------
     -- ASYNC ONE-SHOTS, all scope-tracked. Each returns a handle whose stop()
@@ -842,6 +868,15 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
             .. "grant only on relaunch.",
             m.name or m.id, ctx.appName))
         return false
+    end
+
+    function ctx.canPaste(target)
+        if not inputAllowed() or not target or target.app == "" or target.wid == 0 then
+            return false
+        end
+        local current = ctx.pasteTarget()
+        return current ~= nil and target.change == current.change
+            and target.app == current.app and target.wid == current.wid
     end
 
     function ctx.keyStroke(mods, key)

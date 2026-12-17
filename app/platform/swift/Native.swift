@@ -36,6 +36,7 @@ final class Native {
     var chats: [Int32: ChatPanel] = [:]
     var widgets: [Int32: UsageWidgetPanel] = [:]
     var mouseLocator: MouseLocatorPanel?
+    var pasteboardOverride: NSPasteboard?
 
     // Window listing cache (rebuilt each list_windows; used by Native+Windows).
     // The CGWindowID rides along so focus_window can target the exact window via
