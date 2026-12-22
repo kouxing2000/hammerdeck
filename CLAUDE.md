@@ -344,6 +344,15 @@ onto `platform.windows`, which the `window_*` features ride.
 - **Tests/HammerdeckTests/** -- integration tests against the REAL bridge
   (no fake adapter): boots the Lua platform in-process via `swift test`.
 - **Sources/CLua/** -- vendored Lua 5.4.7. Do NOT hand-edit. See `Sources/CLua/VENDOR.md`.
+- **windows/** -- a second host (C#/.NET, Lua 5.4 via KeraLua) running the SAME
+  `app/` Lua on Windows; `windows/README.md`. Its bridge (`windows/src/HammerdeckWin/
+  Bridge/`) is the Windows twin of LuaState.swift + Native*.swift and falls under the
+  inviolable rule the same way. It loads only the features listed in
+  `windows/lua/boot.lua` (today: usage_stats). So shared Lua must stay
+  OS-neutral: no `^/`-only absolute-path checks (a Windows home is `C:/...`), and no
+  parsing of a macOS-only window-title format without the Windows form beside it
+  (`usage_stats/store.lua` has both fixes). Not built by CI. `dotnet test
+  windows/HammerdeckWin.slnx` on a Windows machine covers it.
 
 ## Build / run
 
