@@ -23,7 +23,16 @@ public sealed partial class Native
             var fn = a.Fn(1);
             if (!SystemEvents.Contains(name))
                 LogOnce("event:" + name, $"on_system_event: \"{name}\" never fires on Windows yet");
-            Action<string> handler = e => { if (e == name) _scheduler.Post(() => fn.Invoke()); };
+            // Before a suspend the notification is the last chance to run: once it
+            // returns, Windows may stop the PC, and a posted callback would run after
+            // the resume and take the resume time for the moment of going to sleep.
+            bool now = name is "sleep" or "screenLock";
+            Action<string> handler = e =>
+            {
+                if (e != name) return;
+                QueueEvent(() => fn.Invoke());
+                if (now) DeliverEvents();
+            };
             _platform.SystemEvent += handler;
             return Track(new Disposer(() => { _platform.SystemEvent -= handler; fn.Dispose(); }));
         };
@@ -59,8 +68,29 @@ public sealed partial class Native
 
     private long SubscribeApps(LuaCallback fn, Func<AppInfo, object?> payload)
     {
-        Action<AppInfo> handler = app => _scheduler.Post(() => fn.Invoke(payload(app)));
+        Action<AppInfo> handler = app => QueueEvent(() => fn.Invoke(payload(app)));
         _platform.AppActivated += handler;
         return Track(new Disposer(() => { _platform.AppActivated -= handler; fn.Dispose(); }));
+    }
+
+    // App and system events reach Lua through one queue, in the order they happened.
+    // It is emptied by a posted call, or at once for an event that cannot wait: that
+    // one takes the earlier events with it, so an app switch still pending is never
+    // delivered after the "sleep" that followed it.
+    private readonly Queue<Action> _events = new();
+    private bool _delivering;
+
+    private void QueueEvent(Action deliver)
+    {
+        _events.Enqueue(deliver);
+        _scheduler.Post(DeliverEvents);
+    }
+
+    private void DeliverEvents()
+    {
+        if (_delivering) return;   // called from inside a callback: the loop below takes it
+        _delivering = true;
+        try { while (_events.TryDequeue(out var deliver)) deliver(); }
+        finally { _delivering = false; }
     }
 }

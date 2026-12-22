@@ -82,8 +82,20 @@ public sealed partial class Native : IDisposable
 
         b["data_dir"] = _ => _platform.DataDir;
         b["home_dir"] = _ => _platform.HomeDir;
-        b["mkdir"] = a => { Directory.CreateDirectory(a.Str(0)); return true; };
+        b["mkdir"] = a => MakeDir(a.Str(0));
         b["remove_subdir"] = a => RemoveSubdir(a.Str(0), a.Str(1), a.Map(2));
+    }
+
+    // False when it cannot be made (the drive is gone, no access), as on macOS. Raising
+    // instead would end the feature's callback half way.
+    private bool MakeDir(string path)
+    {
+        try { Directory.CreateDirectory(path); return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            _log.Log($"mkdir {path}: {e.Message}");
+            return false;
+        }
     }
 
     /// <summary>The i18n catalog code: Simplified Chinese where the UI asks for it, else English.</summary>

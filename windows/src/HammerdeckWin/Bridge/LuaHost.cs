@@ -83,9 +83,16 @@ public sealed class LuaHost : IDisposable
         {
             var from = args.Str(0);
             var to = args.Str(1);
-            if (!Win32.MoveFileEx(from, to, Win32.MOVEFILE_REPLACE_EXISTING | Win32.MOVEFILE_WRITE_THROUGH))
-                throw new IOException($"{from} -> {to}: {new System.ComponentModel.Win32Exception().Message}");
-            return true;
+            for (int attempt = 1; ; attempt++)
+            {
+                if (Win32.MoveFileEx(from, to, Win32.MOVEFILE_REPLACE_EXISTING | Win32.MOVEFILE_WRITE_THROUGH)) return true;
+                var error = new System.ComponentModel.Win32Exception();
+                // A sync client or virus scanner holds a new file for a moment; wait that
+                // out. A program that keeps it open (Excel) is the caller's to retry.
+                bool busy = error.NativeErrorCode is Win32.ERROR_SHARING_VIOLATION or Win32.ERROR_ACCESS_DENIED;
+                if (!busy || attempt == 4) throw new IOException($"{from} -> {to}: {error.Message}");
+                Thread.Sleep(30);
+            }
         }, "rename"));
         if (!PCall(1, 0, "stdlib patch")) throw new InvalidOperationException("stdlib patch failed");
     }

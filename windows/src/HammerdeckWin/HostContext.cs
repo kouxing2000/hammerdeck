@@ -29,8 +29,8 @@ internal sealed class HostContext : ApplicationContext
         _appDir = appDir;
         _bootFile = bootFile;
         _login = login;
-        _platform = new WindowsPlatform();
         _scheduler = new WinFormsScheduler(SynchronizationContext.Current!);
+        _platform = new WindowsPlatform(_scheduler);
         _log = new DailyLog(_platform.DataDir);
         _settings = new JsonSettings(Path.Combine(_platform.DataDir, "settings.json"));
         _platform.SessionEnding += () =>
@@ -70,6 +70,13 @@ internal sealed class HostContext : ApplicationContext
 
     private void Start()
     {
+        if (_settings.LoadError is string error)
+        {
+            _log.Log($"host: settings.json could not be read: {error}");
+            var kept = _settings.BadCopy is string copy ? $" Your version is kept as {Path.GetFileName(copy)}." : "";
+            _tray.ShowBalloonTip(5000, "Hammerdeck", $"settings.json could not be read, so it was not used.{kept}", ToolTipIcon.Warning);
+        }
+        _platform.ResetForeground();
         var front = _platform.FrontmostApp();
         _log.Log($"host: frontmost {front?.Name ?? "none"} ({front?.Id ?? "-"}), idle {_platform.IdleSeconds():0}s, start at login {(_login.Enabled ? "on" : "off")}");
         _runtime = new HostRuntime(_platform, _scheduler, _settings, _log, _widgets);
@@ -88,6 +95,7 @@ internal sealed class HostContext : ApplicationContext
     private void Restart()
     {
         _log.Log("reload requested");
+        _settings.Load();   // first: anything saved while stopping must not undo the user's edit
         Stop();
         Start();
     }
@@ -131,8 +139,10 @@ internal sealed class HostContext : ApplicationContext
         return Path.GetFullPath(dir);
     }
 
+    // GetFullPath: our own paths use "/", which explorer.exe does not take in an argument.
     private static void OpenFolder(string dir)
     {
+        dir = Path.GetFullPath(dir);
         Directory.CreateDirectory(dir);
         Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
     }

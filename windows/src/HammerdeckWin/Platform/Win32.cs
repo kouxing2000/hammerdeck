@@ -74,7 +74,7 @@ internal static class Win32
     public const uint NOTIFY_FOR_THIS_SESSION = 0;
 
     public const int PBT_APMSUSPEND = 0x4;
-    public const int PBT_APMRESUMEAUTOMATIC = 0x12;
+    public const int PBT_APMRESUMESUSPEND = 0x7;
     public const int PBT_POWERSETTINGCHANGE = 0x8013;
     public const uint DEVICE_NOTIFY_WINDOW_HANDLE = 0;
 
@@ -118,6 +118,8 @@ internal static class Win32
     // --- files ---------------------------------------------------------------
     public const uint MOVEFILE_REPLACE_EXISTING = 0x1;
     public const uint MOVEFILE_WRITE_THROUGH = 0x8;
+    public const int ERROR_ACCESS_DENIED = 5;
+    public const int ERROR_SHARING_VIOLATION = 32;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool MoveFileEx(string lpExistingFileName, string lpNewFileName, uint dwFlags);

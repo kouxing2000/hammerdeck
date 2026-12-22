@@ -75,6 +75,24 @@ public class BridgeTests
     }
 
     [Fact]
+    public void Os_rename_waits_out_a_program_that_holds_the_target_for_a_moment()
+    {
+        var dir = Directory.CreateTempSubdirectory("hd-rename-").FullName.Replace('\\', '/');
+        File.WriteAllText(dir + "/a.tmp", "new");
+        File.WriteAllText(dir + "/a.csv", "old");
+        var (lua, _) = NewHost();
+        using (lua)
+        {
+            var held = new FileStream(dir + "/a.csv", FileMode.Open, FileAccess.Read, FileShare.Read);
+            var release = new Thread(() => { Thread.Sleep(20); held.Dispose(); });
+            release.Start();
+            Assert.Equal(true, lua.Eval($"return os.rename('{dir}/a.tmp', '{dir}/a.csv')"));
+            release.Join();
+        }
+        Assert.Equal("new", File.ReadAllText(dir + "/a.csv"));
+    }
+
+    [Fact]
     public void Shell_outs_are_withdrawn()
     {
         var (lua, _) = NewHost();
