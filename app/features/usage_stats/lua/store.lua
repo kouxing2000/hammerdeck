@@ -79,8 +79,39 @@ function M.resolveDir(dirOpt, home)
         local rest = dirOpt:match("^~/(.*)$")
         base = rest and (home .. "/" .. rest) or dirOpt
     end
-    if not base:match("^/") then base = home .. "/" .. base end
+    -- Absolute means a POSIX "/..." path OR a Windows drive path ("C:/...",
+    -- "C:\..."): the Windows host's home dir is one, and treating it as relative
+    -- would prefix home twice.
+    if not (base:match("^/") or base:match("^%a:[/\\]")) then base = home .. "/" .. base end
     return base
+end
+
+-- The project name from a code editor's window title, or nil.
+--   macOS:          "file — Project"                      (em dash, no app name)
+--   Windows/Linux:  "file - Project - Visual Studio Code" (hyphen, app name last)
+-- Either way a trailing " [SSH: host]"-style remote tag is stripped. The macOS
+-- form is tried first and never ends in an app suffix, so its result is
+-- unchanged by the Windows branch. A Windows title with no folder open ("file -
+-- Visual Studio Code") yields the file name: the title alone cannot tell a lone
+-- file from a folder with no editor open.
+local EDITOR_TITLE_SUFFIXES = {
+    " - Visual Studio Code", " - Visual Studio Code - Insiders", " - Cursor",
+}
+function M.projectFromTitle(title)
+    if not title then return nil end
+    local project = title:match(" — (.+)$")
+    if not project then
+        for _, suffix in ipairs(EDITOR_TITLE_SUFFIXES) do
+            if #title > #suffix and title:sub(-#suffix) == suffix then
+                local rest = title:sub(1, -#suffix - 1)
+                project = rest:match(".* %- (.+)$") or rest
+                break
+            end
+        end
+    end
+    if not project then return nil end
+    project = project:match("^([^%[]+)") or project
+    return project:match("^%s*(.-)%s*$")
 end
 
 -- Path builders (months live directly under `base`; the chosen folder IS the
