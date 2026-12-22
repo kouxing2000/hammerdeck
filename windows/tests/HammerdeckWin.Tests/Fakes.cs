@@ -64,6 +64,17 @@ internal sealed class ManualScheduler : IScheduler
         foreach (var t in _timers.Where(t => t.Repeat && t.Seconds == seconds).ToList()) t.Action();
         Drain();
     }
+
+    /// <summary>Fire the pending one-shot timers of that length, once each.</summary>
+    public void FireAfter(double seconds)
+    {
+        foreach (var t in _timers.Where(t => !t.Repeat && t.Seconds == seconds).ToList())
+        {
+            _timers.Remove(t);
+            t.Action();
+        }
+        Drain();
+    }
 }
 
 internal sealed class MemorySettings : ISettings

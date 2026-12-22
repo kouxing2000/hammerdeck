@@ -62,4 +62,16 @@ public sealed class StartAtLoginTests : IDisposable
         login.Set(true);
         Assert.True(login.Enabled);
     }
+
+    // A "\" before the closing quote would escape it, and sign-in would look for a
+    // folder whose name ends in a quote.
+    [Theory]
+    [InlineData(@"C:\repo\app\")]
+    [InlineData(@"C:\repo\app")]
+    [InlineData("C:/repo/app/")]
+    public void The_app_folder_is_quoted_without_a_trailing_backslash(string app)
+    {
+        var login = StartAtLogin.ForThisProcess(["--app", app]);
+        Assert.EndsWith(" --app \"C:\\repo\\app\"", login.Command);
+    }
 }

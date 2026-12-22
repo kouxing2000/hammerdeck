@@ -8,22 +8,24 @@ namespace HammerdeckWin.Platform;
 // message loop, so every event below already arrives on that thread).
 internal sealed class WindowsPlatform : IPlatform
 {
+    private readonly ForegroundTracker _apps;
     private readonly ForegroundWatcher _foreground;
     private readonly SystemEventWindow _events;
-    private string? _lastAppName;
 
     public event Action<AppInfo>? AppActivated;
     public event Action<string>? SystemEvent;
     public event Action? SessionEnding;
 
-    public WindowsPlatform()
+    public WindowsPlatform(IScheduler scheduler)
     {
         HomeDir = Slashes(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         DataDir = Slashes(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Hammerdeck"));
         Directory.CreateDirectory(DataDir);
 
-        _lastAppName = FrontmostApp()?.Name;
-        _foreground = new ForegroundWatcher(OnForeground);
+        _apps = new ForegroundTracker(Win32.GetForegroundWindow, AppIdentity.Resolve, scheduler,
+            app => AppActivated?.Invoke(app));
+        _apps.Reset();
+        _foreground = new ForegroundWatcher(_apps.OnForeground);
         _events = new SystemEventWindow(e => SystemEvent?.Invoke(e), () => SessionEnding?.Invoke());
     }
 
@@ -42,7 +44,10 @@ internal sealed class WindowsPlatform : IPlatform
         return idleMs / 1000.0;
     }
 
-    public AppInfo? FrontmostApp() => AppIdentity.ForWindow(Win32.GetForegroundWindow());
+    public AppInfo? FrontmostApp() => _apps.Current();
+
+    /// <summary>A new runtime is about to start (Reload): see ForegroundTracker.Reset.</summary>
+    public void ResetForeground() => _apps.Reset();
 
     public string? FocusedWindowTitle()
     {
@@ -55,17 +60,10 @@ internal sealed class WindowsPlatform : IPlatform
         return sb.ToString();
     }
 
-    private void OnForeground(IntPtr hwnd)
-    {
-        var app = AppIdentity.ForWindow(hwnd);
-        if (app == null || app.Name == _lastAppName) return;   // app-level, like NSWorkspace
-        _lastAppName = app.Name;
-        AppActivated?.Invoke(app);
-    }
-
     public void Dispose()
     {
         _foreground.Dispose();
+        _apps.Dispose();
         _events.Dispose();
     }
 
@@ -91,34 +89,24 @@ internal sealed class WindowsPlatform : IPlatform
     }
 
     // A hidden top-level window (not message-only: suspend/resume is BROADCAST,
-    // and message-only windows do not receive broadcasts).
-    //
-    // "sleep"/"wake" follow the DISPLAY as well as suspend/resume: on Modern
-    // Standby machines the screen turns off and the system idles in connected
-    // standby without ever sending PBT_APMSUSPEND. The two sources are folded
-    // into one asleep/awake state, so each edge is reported once.
+    // and message-only windows do not receive broadcasts). What the notifications
+    // mean together is PresenceTracker's business.
     private sealed class SystemEventWindow : NativeWindow, IDisposable
     {
         private readonly Action<string> _emit;
+        private readonly PresenceTracker _presence;
         private readonly Action _sessionEnding;
         private readonly IntPtr _powerNotify;
-        private bool _asleep;
 
         public SystemEventWindow(Action<string> emit, Action sessionEnding)
         {
             _emit = emit;
+            _presence = new PresenceTracker(emit);
             _sessionEnding = sessionEnding;
             CreateHandle(new CreateParams { Caption = "Hammerdeck.SystemEvents" });
             Win32.WTSRegisterSessionNotification(Handle, Win32.NOTIFY_FOR_THIS_SESSION);
             var guid = Win32.GUID_CONSOLE_DISPLAY_STATE;
             _powerNotify = Win32.RegisterPowerSettingNotification(Handle, ref guid, Win32.DEVICE_NOTIFY_WINDOW_HANDLE);
-        }
-
-        private void SetAsleep(bool asleep)
-        {
-            if (asleep == _asleep) return;
-            _asleep = asleep;
-            _emit(asleep ? "sleep" : "wake");
         }
 
         protected override void WndProc(ref Message m)
@@ -128,24 +116,27 @@ internal sealed class WindowsPlatform : IPlatform
                 case Win32.WM_WTSSESSION_CHANGE:
                     switch ((int)m.WParam)
                     {
-                        case Win32.WTS_SESSION_LOCK: _emit("screenLock"); break;
-                        case Win32.WTS_SESSION_UNLOCK: _emit("screenUnlock"); break;
+                        case Win32.WTS_SESSION_LOCK: _presence.Locked(); break;
+                        case Win32.WTS_SESSION_UNLOCK: _presence.Unlocked(); break;
                     }
                     break;
 
                 case Win32.WM_POWERBROADCAST:
                     switch ((int)m.WParam)
                     {
-                        case Win32.PBT_APMSUSPEND: SetAsleep(true); break;
-                        case Win32.PBT_APMRESUMEAUTOMATIC: SetAsleep(false); break;
+                        // PBT_APMRESUMEAUTOMATIC is left out: it comes on EVERY resume,
+                        // unattended ones included. PBT_APMRESUMESUSPEND follows it when
+                        // a user is there.
+                        case Win32.PBT_APMSUSPEND: _presence.Suspending(); break;
+                        case Win32.PBT_APMRESUMESUSPEND: _presence.ResumedByUser(); break;
                         case Win32.PBT_POWERSETTINGCHANGE:
                             // POWERBROADCAST_SETTING { GUID PowerSetting; DWORD DataLength; BYTE Data[] }
                             var setting = Marshal.PtrToStructure<Guid>(m.LParam);
                             if (setting == Win32.GUID_CONSOLE_DISPLAY_STATE)
                             {
                                 int state = Marshal.ReadInt32(m.LParam, 20);
-                                if (state == 0) SetAsleep(true);
-                                else if (state == 1) SetAsleep(false);   // 2 = dimmed: no change
+                                if (state == 0) _presence.DisplayOff();
+                                else if (state == 1) _presence.DisplayOn();   // 2 = dimmed: no change
                             }
                             break;
                     }

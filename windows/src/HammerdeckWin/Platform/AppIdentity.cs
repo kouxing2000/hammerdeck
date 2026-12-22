@@ -39,22 +39,42 @@ internal static class AppIdentity
         return Path.GetFileNameWithoutExtension(exe);
     }
 
-    public static AppInfo? ForWindow(IntPtr hwnd)
+    public static WindowApp Resolve(IntPtr hwnd)
     {
-        if (hwnd == IntPtr.Zero) return null;
+        if (hwnd == IntPtr.Zero) return default;
         Win32.GetWindowThreadProcessId(hwnd, out var pid);
-        var path = ProcessPath(pid);
-        if (path == null) return null;
+        // Our own windows are never the app in use: the tray menu puts a hidden one in
+        // front, and Reload would read it as the frontmost app.
+        if (pid == 0 || pid == Environment.ProcessId) return default;
+        // A protected process (some games) refuses even a limited open. It must still
+        // count as an app, or its time goes to the one used before it.
+        var path = ProcessPath(pid) ?? ExeName(pid);
+        if (path == null) return default;
 
-        // UWP apps sit inside ApplicationFrameHost; the real app owns a child window.
+        // UWP apps sit inside ApplicationFrameHost; the real app owns a child window,
+        // which is attached a moment AFTER the frame comes to the front on launch.
+        bool pending = false;
         if (Path.GetFileName(path).Equals("ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase))
         {
             var childPath = UwpChildPath(hwnd, pid);
             if (childPath != null) path = childPath;
+            else pending = true;
         }
 
         var name = NameCache.GetOrAdd(path, p => NameFor(p, Describe(p)));
-        return new AppInfo(name, Path.GetFileName(path).ToLowerInvariant());
+        return new WindowApp(new AppInfo(name, Path.GetFileName(path).ToLowerInvariant()), pending);
+    }
+
+    // The bare exe name from the system's process list, which needs no access to the
+    // process itself. Null when it has already exited.
+    internal static string? ExeName(uint pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById((int)pid);
+            return p.ProcessName + ".exe";
+        }
+        catch { return null; }
     }
 
     private static string? Describe(string path)

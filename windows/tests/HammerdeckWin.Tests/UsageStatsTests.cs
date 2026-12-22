@@ -132,4 +132,106 @@ public class UsageStatsTests
         rt.Dispose();   // what the tray app does on Quit and on WM_ENDSESSION
         Assert.Contains("\nCode,hammerdeck,45\n", File.ReadAllText(appsCsv));
     }
+
+    private static long Seconds(string csv, string app) =>
+        File.ReadAllLines(csv).Where(l => l.StartsWith(app + ",")).Sum(l => long.Parse(l[(l.LastIndexOf(',') + 1)..]));
+
+    // Windows may suspend as soon as the notification returns, so nothing may be left
+    // for a posted callback: that would run after the resume and count the whole sleep.
+    [Fact]
+    public void Going_to_sleep_is_recorded_before_the_notification_returns()
+    {
+        var rt = BootRuntime();
+        try
+        {
+            string appsCsv = UsageFile(rt, "-apps.csv"), sessionsCsv = UsageFile(rt, ".csv");
+            Advance(rt, 120);
+            _platform.Activate("Google Chrome");   // still queued when the PC goes to sleep
+            _platform.Fire("sleep");
+            Assert.EndsWith(",2\n", File.ReadAllText(sessionsCsv));
+
+            Advance(rt, 600);                      // asleep
+            _scheduler.Drain();
+            _platform.Fire("wake");
+            _scheduler.Drain();
+            Advance(rt, 40);
+            _scheduler.FireEvery(600);
+            Assert.InRange(Seconds(appsCsv, "Google Chrome"), 40, 60);
+            Assert.InRange(Seconds(appsCsv, "Code"), 120, 140);
+        }
+        finally
+        {
+            rt.Dispose();
+        }
+    }
+
+    [Fact]
+    public void A_csv_open_in_excel_is_written_after_it_is_closed()
+    {
+        var rt = BootRuntime();
+        try
+        {
+            string appsCsv = UsageFile(rt, "-apps.csv"), sessionsCsv = UsageFile(rt, ".csv");
+            Advance(rt, 60);
+            _platform.Fire("screenLock");
+            _platform.Fire("screenUnlock");
+            _scheduler.Drain();
+            string sessions = File.ReadAllText(sessionsCsv), apps = File.ReadAllText(appsCsv);
+
+            // Excel's way of opening a file: others may read it, not write or replace it.
+            using (new FileStream(sessionsCsv, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            using (new FileStream(appsCsv, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            {
+                Advance(rt, 180);
+                _platform.Fire("screenLock");
+            }
+            Assert.Equal(sessions, File.ReadAllText(sessionsCsv));
+            Assert.Equal(apps, File.ReadAllText(appsCsv));
+            Assert.Contains(_log.Lines, l => l.Contains("could not write"));
+
+            _scheduler.FireEvery(600);
+            Assert.StartsWith(sessions, File.ReadAllText(sessionsCsv));
+            Assert.EndsWith(",3\n", File.ReadAllText(sessionsCsv));
+            Assert.InRange(Seconds(appsCsv, "Code"), 240, 260);
+        }
+        finally
+        {
+            rt.Dispose();
+        }
+    }
+
+    // The storage folder is on a drive that is unplugged over midnight.
+    [Fact]
+    public void App_switches_still_count_while_the_storage_folder_is_missing()
+    {
+        var drive = Path.Combine(_home, "drive");
+        _settings.Set("hammerdeck.opt.usage_stats.dir", drive + "\\usage");
+        var rt = BootRuntime();
+        try
+        {
+            Advance(rt, 60);
+            _scheduler.FireEvery(600);
+            Directory.Move(drive, drive + "-unplugged");
+            File.WriteAllText(drive, "");      // so creating the folder fails, as on a missing drive
+
+            Advance(rt, 86400);
+            _platform.Idle = 86400;
+            _platform.Activate("Google Chrome");
+            _scheduler.Drain();
+            _platform.Idle = 0;
+            Advance(rt, 60);
+
+            File.Delete(drive);
+            Directory.Move(drive + "-unplugged", drive);
+            _scheduler.FireEvery(600);
+            var today = Path.GetFileName(UsageFile(rt, "-apps.csv"));
+            var csv = Assert.Single(Directory.GetFiles(drive, today, SearchOption.AllDirectories));
+            Assert.InRange(Seconds(csv, "Google Chrome"), 60, 80);
+            Assert.DoesNotContain(_log.Lines, l => l.Contains("callback failed"));
+        }
+        finally
+        {
+            rt.Dispose();
+        }
+    }
 }

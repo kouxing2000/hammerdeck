@@ -20,9 +20,16 @@ internal sealed class StartAtLogin(string command, string root = StartAtLogin.Wi
     {
         var command = $"\"{Environment.ProcessPath}\"";
         int i = Array.IndexOf(args, "--app");
-        if (i >= 0 && i + 1 < args.Length) command += $" --app \"{Path.GetFullPath(args[i + 1])}\"";
+        if (i >= 0 && i + 1 < args.Length)
+        {
+            // No trailing "\": in front of the closing quote it would escape it.
+            var app = Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[i + 1]));
+            command += $" --app \"{app}\"";
+        }
         return new StartAtLogin(command);
     }
+
+    internal string Command => command;
 
     /// <summary>True only when sign-in will start THIS exe: an entry left by a moved
     /// checkout, or one switched off in Task Manager, reads as off.</summary>

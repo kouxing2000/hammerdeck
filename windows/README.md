@@ -67,10 +67,10 @@ in fakes there and drive the real `usage_stats` Lua through the real bridge
 
 | native | Windows |
 |---|---|
-| `frontmost_app`, `on_app_activated` | `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` -> process -> name |
+| `frontmost_app`, `on_app_activated` | `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` -> process -> name (`Platform/ForegroundTracker.cs`) |
 | `idle_seconds` | `GetLastInputInfo` |
 | `on_system_event` `screenLock`/`screenUnlock` | `WTSRegisterSessionNotification` |
-| `on_system_event` `sleep`/`wake` | display off/on (`GUID_CONSOLE_DISPLAY_STATE`) and suspend/resume, folded into one edge each |
+| `on_system_event` `sleep`/`wake` | display off/on (`GUID_CONSOLE_DISPLAY_STATE`) and suspend/resume, folded into one edge each. `wake` waits for a user: not on an unattended resume, not before the unlock (`Platform/PresenceTracker.cs`) |
 | `focused_window_title` | `GetWindowText(GetForegroundWindow())` |
 | shutdown | `WM_ENDSESSION` -> `registry.stopAll()`, so the open session and pending time are written |
 
@@ -81,13 +81,16 @@ Every other app uses its exe's FileDescription. See `Platform/AppIdentity.cs`.
 ### Where Windows needed a fix
 
 - `store.resolveDir` treated `C:/...` as relative, so it would have prefixed home
-  twice. It now accepts drive paths.
+  twice. It now accepts drive paths and network shares (`\\server\share`).
 - VS Code titles are `file - Project - Visual Studio Code` on Windows, not
   `file — Project`. Parsing moved to `store.projectFromTitle`, which handles both.
 - The host patches two Lua stdlib calls to behave as on POSIX: `os.rename`
   replaces an existing file (`adapter.fileWrite` depends on it), and `io.open`
   always opens in binary, so CSVs keep `\n` line endings and match the macOS files
   byte for byte.
+- A file another program has open can refuse writes (Excel does this to a CSV), which
+  POSIX never does. `usage_stats` keeps what it could not save and writes it at a later
+  flush. What is still unsaved when Hammerdeck quits is lost.
 
 ## Not done yet
 
@@ -96,7 +99,12 @@ Every other app uses its exe's FileDescription. See `Platform/AppIdentity.cs`.
   recorded, so a real implementation (UI Automation or an extension) needs a
   reliable private-window check first.
 - **Settings UI.** None yet: a supported feature starts enabled, and options are
-  edited in `settings.json` (then Reload).
+  edited in `settings.json` (then Reload). A file that cannot be parsed is not used; it
+  is kept as `settings.json.bad`.
+- **VS Code profiles.** With a named profile the default title is `file - Project -
+  Profile - Visual Studio Code`, and the title alone cannot tell the two apart, so the
+  profile name is recorded as the project. To leave it out, set this in VS Code:
+  `"window.title": "${dirty}${activeEditorShort}${separator}${rootName}${separator}${appName}"`.
 - **Other features.** Each one needs its natives in `Bridge/` before its id joins
   `WINDOWS_FEATURES`. A missing native is logged once as
   `native.<name> is not implemented by the Windows host`.
