@@ -320,6 +320,50 @@ return {
             fake.settings["hammerdeck.opt.usage_stats.trackSafariSite"] = nil
         end
 
+        -- A write that fails is retried, not dropped: on Windows a CSV open in Excel
+        -- refuses every write until it is closed. Locked across a lock AND a midnight,
+        -- so both the session row and the finished day's app times are at stake.
+        do
+            local function paths(t0)
+                local d = os.date("%Y-%m-%d", t0) --[[@as string]]
+                local stem = "/fake/data/usage/" .. d:sub(1, 7) .. "/" .. d
+                return stem .. "-apps.csv", stem .. ".csv"
+            end
+            fake.clockOffset = fake.clockOffset + 86400          -- a fresh day
+            local apps3, sess3 = paths(fake.now())
+            fake.systemEvent("screenLock")
+            fake.systemEvent("screenUnlock")
+            fake.activateApp("Notes")
+            fake.clockOffset = fake.clockOffset + 60
+            fake.fireTimers("every", 600)
+            local before = fake.files[apps3]
+            ok(before:match("\nNotes,,60\n") ~= nil, "the day starts out writable")
+            local sessBefore = fake.files[sess3]
+
+            fake.lockedFiles[apps3], fake.lockedFiles[sess3] = true, true
+            fake.clockOffset = fake.clockOffset + 120
+            fake.systemEvent("screenLock")
+            ok(fake.files[sess3] == sessBefore and fake.files[apps3] == before,
+                "nothing is written while the files are locked")
+            fake.clockOffset = fake.clockOffset + 86400          -- midnight passes, still locked
+            fake.systemEvent("screenUnlock")
+            fake.clockOffset = fake.clockOffset + 60
+            fake.fireTimers("every", 600)
+            local apps4 = paths(fake.now())
+            ok(fake.files[apps4]:match("\nNotes,,60\n") ~= nil,
+                "the new day is recorded on its own, without the unsaved day's time")
+
+            fake.lockedFiles = {}
+            fake.fireTimers("every", 600)
+            ok(fake.files[apps3]:match("\nNotes,,180\n") ~= nil,
+                "the locked day's app times are written once the file is free")
+            local _, rows = (fake.files[sess3] or ""):gsub(",3\n", "")
+            ok(rows == 1, "and so is its session, once (180s -> 3 min)")
+            local settled = fake.files[sess3]
+            fake.fireTimers("every", 600)
+            ok(fake.files[sess3] == settled, "a saved session is not appended again")
+        end
+
         fake.files[oldFile] = "app,context,seconds\nOldApp,,999\n"
         fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = 2
         registry.setEnabled("usage_stats", false)
@@ -401,6 +445,8 @@ return {
                 "a drive-letter dir is kept as-is")
             ok(store.resolveDir([[D:\data\usage]], "C:/Users/me") == [[D:\data\usage]],
                 "a backslash drive path is absolute too")
+            ok(store.resolveDir([[\\nas\usage]], "C:/Users/me") == [[\\nas\usage]],
+                "a network share is absolute, not a folder under home")
             ok(store.resolveDir("usage", "/Users/me") == "/Users/me/usage",
                 "a bare relative dir is still anchored under home")
 
@@ -414,6 +460,10 @@ return {
                 "Windows title with a folder and no editor")
             ok(store.projectFromTitle("x.lua - box [SSH: devbox] - Visual Studio Code") == "box",
                 "Windows remote title: remote tag stripped")
+            ok(store.projectFromTitle("init.lua - hammerdeck - Visual Studio Code [Administrator]") == "hammerdeck",
+                "elevated Windows editor: the tag after the app name is ignored")
+            ok(store.projectFromTitle("notes — draft.md - hammerdeck - Visual Studio Code") == "hammerdeck",
+                "Windows title with an em dash in the file name: still the segment before the app name")
             ok(store.projectFromTitle("Untitled-1") == nil and store.projectFromTitle(nil) == nil,
                 "a title in neither shape -> nil")
         end
