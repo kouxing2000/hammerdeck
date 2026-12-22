@@ -85,8 +85,9 @@ local function start(ctx)
     shared.st = st
 
     -- What is the app looking at right now? Browsers: the active tab's
-    -- domain. Editors: the project name from the window title (donor format
-    -- "file — Project", with any " [SSH: ...]"-style suffix stripped).
+    -- domain. Editors: the project name from the window title (macOS "file —
+    -- Project" or Windows "file - Project - Visual Studio Code", any
+    -- " [SSH: ...]"-style suffix stripped; store.projectFromTitle).
     -- ASYNC -- cb(context). The browser branch is a subprocess round-trip (~0.3-0.5s),
     -- because reading a browser's active tab SYNCHRONOUSLY blocked the main thread
     -- for ~1s (and up to 6.7s) on every activation -- the app's worst stall, found
@@ -121,12 +122,8 @@ local function start(ctx)
                 cb(getDomain(url) or "")
             end)
         elseif EDITOR_APPS[app] then
-            local title = ctx.window.title() or ""
-            local project = title:match(" — (.+)$")
-            if project then
-                project = project:match("^([^%[]+)") or project
-                return cb(project:match("^%s*(.-)%s*$"))
-            end
+            local project = store.projectFromTitle(ctx.window.title())
+            if project then return cb(project) end
         end
         return cb("")
     end

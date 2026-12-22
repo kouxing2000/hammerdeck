@@ -390,5 +390,32 @@ return {
             ok(e.total == 0 and e.activeDays == 0 and #e.apps == 0 and e.busiestApp == nil,
                 "empty history -> zeroed report, no apps")
         end
+
+        -- ===== portable formats (the Windows host, windows/) =====
+        -- Pure store functions, so no fake state is touched.
+        do
+            local store = require("features.usage_stats.store")
+            ok(store.resolveDir("~/.computer-usage", "C:/Users/me") == "C:/Users/me/.computer-usage",
+                "a Windows home is absolute: ~ expands once, not home twice")
+            ok(store.resolveDir("D:/data/usage", "C:/Users/me") == "D:/data/usage",
+                "a drive-letter dir is kept as-is")
+            ok(store.resolveDir([[D:\data\usage]], "C:/Users/me") == [[D:\data\usage]],
+                "a backslash drive path is absolute too")
+            ok(store.resolveDir("usage", "/Users/me") == "/Users/me/usage",
+                "a bare relative dir is still anchored under home")
+
+            ok(store.projectFromTitle("main.swift — hammerdeck [SSH: devbox]") == "hammerdeck",
+                "macOS editor title: project after the em dash, remote tag stripped")
+            ok(store.projectFromTitle("init.lua - hammerdeck - Visual Studio Code") == "hammerdeck",
+                "Windows VS Code title: the segment before the app name")
+            ok(store.projectFromTitle("● a.lua - my - proj - Cursor") == "proj",
+                "Windows title with dashes in the file part: last segment wins")
+            ok(store.projectFromTitle("hammerdeck - Visual Studio Code") == "hammerdeck",
+                "Windows title with a folder and no editor")
+            ok(store.projectFromTitle("x.lua - box [SSH: devbox] - Visual Studio Code") == "box",
+                "Windows remote title: remote tag stripped")
+            ok(store.projectFromTitle("Untitled-1") == nil and store.projectFromTitle(nil) == nil,
+                "a title in neither shape -> nil")
+        end
     end,
 }
