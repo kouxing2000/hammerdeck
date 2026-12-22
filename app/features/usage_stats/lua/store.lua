@@ -79,36 +79,42 @@ function M.resolveDir(dirOpt, home)
         local rest = dirOpt:match("^~/(.*)$")
         base = rest and (home .. "/" .. rest) or dirOpt
     end
-    -- Absolute means a POSIX "/..." path OR a Windows drive path ("C:/...",
-    -- "C:\..."): the Windows host's home dir is one, and treating it as relative
-    -- would prefix home twice.
-    if not (base:match("^/") or base:match("^%a:[/\\]")) then base = home .. "/" .. base end
+    -- Absolute means a POSIX "/..." path, a Windows drive path ("C:/...", "C:\...":
+    -- the Windows host's home dir is one, and treating it as relative would prefix
+    -- home twice) or a Windows network share ("\\server\share").
+    if not (base:match("^/") or base:match("^%a:[/\\]") or base:match("^\\\\")) then
+        base = home .. "/" .. base
+    end
     return base
 end
 
 -- The project name from a code editor's window title, or nil.
 --   macOS:          "file — Project"                      (em dash, no app name)
 --   Windows/Linux:  "file - Project - Visual Studio Code" (hyphen, app name last)
--- Either way a trailing " [SSH: host]"-style remote tag is stripped. The macOS
--- form is tried first and never ends in an app suffix, so its result is
--- unchanged by the Windows branch. A Windows title with no folder open ("file -
--- Visual Studio Code") yields the file name: the title alone cannot tell a lone
--- file from a folder with no editor open.
+-- Either way a trailing " [SSH: host]"-style remote tag is stripped. The Windows
+-- form is tried first: its app suffix is unmistakable, while an em dash can also be
+-- part of a file name. A macOS title never ends in an app suffix, so it always
+-- reaches the em-dash branch. An elevated Windows editor adds a localized tag after
+-- the app name ("... - Visual Studio Code [Administrator]").
+-- What the title alone cannot tell apart: a lone file from a folder with no editor
+-- open ("file - Visual Studio Code" yields the file name), and a VS Code profile
+-- name from a folder ("file - Project - Profile - Visual Studio Code" yields the
+-- profile; windows/README.md has the window.title setting that leaves it out).
 local EDITOR_TITLE_SUFFIXES = {
     " - Visual Studio Code", " - Visual Studio Code - Insiders", " - Cursor",
 }
 function M.projectFromTitle(title)
     if not title then return nil end
-    local project = title:match(" — (.+)$")
-    if not project then
-        for _, suffix in ipairs(EDITOR_TITLE_SUFFIXES) do
-            if #title > #suffix and title:sub(-#suffix) == suffix then
-                local rest = title:sub(1, -#suffix - 1)
-                project = rest:match(".* %- (.+)$") or rest
-                break
-            end
+    local project
+    local untagged = title:match("^(.-)%s+%[[^%[%]]*%]$") or title
+    for _, suffix in ipairs(EDITOR_TITLE_SUFFIXES) do
+        if #untagged > #suffix and untagged:sub(-#suffix) == suffix then
+            local rest = untagged:sub(1, -#suffix - 1)
+            project = rest:match(".* %- (.+)$") or rest
+            break
         end
     end
+    project = project or title:match(" — (.+)$")
     if not project then return nil end
     project = project:match("^([^%[]+)") or project
     return project:match("^%s*(.-)%s*$")

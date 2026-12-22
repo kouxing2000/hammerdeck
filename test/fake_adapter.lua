@@ -1072,6 +1072,7 @@ end
 
 fake.files  = {}   -- path -> content string
 fake.mkdirs = {}   -- recorded mkdir calls
+fake.lockedFiles = {}   -- path -> true: writes fail, reads work (a CSV open in Excel)
 
 function adapter.dataDir() return "/fake/data" end
 function adapter.homeDir() return "/fake/home" end
@@ -1098,8 +1099,13 @@ function adapter.removeSubdir(base, rel, headers)
 end
 
 function adapter.fileRead(path)        return fake.files[path] end
-function adapter.fileWrite(path, text) fake.files[path] = text; return true end
+function adapter.fileWrite(path, text)
+    if fake.lockedFiles[path] then return false end
+    fake.files[path] = text
+    return true
+end
 function adapter.fileAppend(path, line)
+    if fake.lockedFiles[path] then return false end
     fake.files[path] = (fake.files[path] or "") .. line .. "\n"
     return true
 end

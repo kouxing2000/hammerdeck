@@ -81,6 +81,8 @@ local function start(ctx)
         dayCache = {},    -- date -> total secs (past days never change)
         widget   = nil,   -- live desktop widget handle (when shown)
         ctxGen   = {},     -- app -> newest issued context-read id (drops stale answers)
+        unsavedDays = {},  -- past date -> its appTime, when its last write failed
+        sessionRows = {},  -- { day, line } session rows not on disk yet
     }
     shared.st = st
 
@@ -160,11 +162,14 @@ local function start(ctx)
         st.appTime[key] = (st.appTime[key] or 0) + (elapsed - idle)
     end
 
-    local function writeApps(d)
-        if not next(st.appTime) then return end
+    -- A write can fail now and work later: on Windows a CSV open in Excel is locked,
+    -- and the folder may be on a drive that is unplugged. So both writers report
+    -- failure, and what they could not save is kept for the next flush (retryUnsaved).
+    local function writeApps(d, appTime)
+        if not next(appTime) then return true end
         ctx.mkdir(monthDir(d))
         local rows = {}
-        for key, secs in pairs(st.appTime) do
+        for key, secs in pairs(appTime) do
             local app, context = key:match("^(.-)\t(.*)$")
             rows[#rows + 1] = { app = app or key, context = context or "", secs = secs }
         end
@@ -176,7 +181,40 @@ local function start(ctx)
                     .. "," .. math.floor(r.secs)
             end
         end
-        ctx.fileWrite(appsPath(d), table.concat(out, "\n") .. "\n")
+        if ctx.fileWrite(appsPath(d), table.concat(out, "\n") .. "\n") then return true end
+        ctx.log("could not write the app times of " .. d .. "; keeping them for the next flush")
+        return false
+    end
+
+    local function appendSession(day, line)
+        local path = sessionsPath(day)
+        ctx.mkdir(monthDir(day))
+        if not ctx.fileExists(path) and not ctx.fileAppend(path, SESSIONS_HEADER) then
+            return false
+        end
+        return ctx.fileAppend(path, line)
+    end
+
+    -- Append the queued session rows, oldest first; true when none is left.
+    local function saveSessions()
+        local left = {}
+        for _, r in ipairs(st.sessionRows) do
+            if not appendSession(r.day, r.line) then left[#left + 1] = r end
+        end
+        st.sessionRows = left
+        if #left == 0 then return true end
+        ctx.log("could not write " .. #left .. " session(s); keeping them for the next flush")
+        return false
+    end
+
+    local function retryUnsaved()
+        for d, appTime in pairs(st.unsavedDays) do
+            if writeApps(d, appTime) then
+                st.unsavedDays[d] = nil
+                st.dayCache[d] = nil     -- its total was read while the file was behind
+            end
+        end
+        if #st.sessionRows > 0 then saveSessions() end
     end
 
     -- At midnight, save the old day's pending time before resetting.
@@ -184,7 +222,9 @@ local function start(ctx)
         local today = dateStr(ctx.now())
         if st.appDate and st.appDate ~= today then
             flushCurrent()
-            writeApps(st.appDate)
+            if not writeApps(st.appDate, st.appTime) then
+                st.unsavedDays[st.appDate] = st.appTime
+            end
             st.appTime = {}
         end
         st.appDate = today
@@ -282,7 +322,8 @@ local function start(ctx)
     local function flushAll()
         rollover()
         flushCurrent()
-        writeApps(st.appDate)
+        writeApps(st.appDate, st.appTime)
+        retryUnsaved()
         sweepRetention()
     end
     shared.flushAll = flushAll
@@ -363,16 +404,16 @@ local function start(ctx)
         -- this reason -- only the session row was keyed to the wrong day.
         local sessionDay = dateStr(now - dur)
         rollover()
-        ctx.mkdir(monthDir(sessionDay))
-        if not ctx.fileExists(sessionsPath(sessionDay)) then
-            ctx.fileAppend(sessionsPath(sessionDay), SESSIONS_HEADER)
-        end
-        ctx.fileAppend(sessionsPath(sessionDay),
-            os.date("%H:%M:%S", now - dur) .. "," .. os.date("%H:%M:%S", now)
-            .. "," .. math.floor(dur / 60 + 0.5))
+        local minutes = math.floor(dur / 60 + 0.5)
+        st.sessionRows[#st.sessionRows + 1] = {
+            day = sessionDay,
+            line = os.date("%H:%M:%S", now - dur) .. "," .. os.date("%H:%M:%S", now)
+                .. "," .. minutes,
+        }
+        local saved = saveSessions()
         -- Still st.appDate: the accumulator holds only post-rollover time.
-        writeApps(st.appDate)
-        ctx.log("session recorded (" .. math.floor(dur / 60 + 0.5) .. " min)")
+        writeApps(st.appDate, st.appTime)
+        if saved then ctx.log("session recorded (" .. minutes .. " min)") end
     end
     shared.recordSession = recordSession
 
