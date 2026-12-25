@@ -14,6 +14,7 @@ internal sealed class HostContext : ApplicationContext
     private readonly string _appDir;
     private readonly string _bootFile;
     private readonly NotifyIcon _tray;
+    private readonly ToolStripMenuItem _featuresItem;
     private readonly ToolStripMenuItem _widgetItem;
     private readonly ToolStripMenuItem _loginItem;
     private readonly StartAtLogin _login;
@@ -22,6 +23,8 @@ internal sealed class HostContext : ApplicationContext
     private readonly JsonSettings _settings;
     private readonly DailyLog _log;
     private readonly FormsWidgetHost _widgets = new();
+    private readonly FormsPanelHost _panels = new();
+    private readonly WebHttp _http;
     private HostRuntime? _runtime;
 
     public HostContext(string appDir, string bootFile, StartAtLogin login)
@@ -30,20 +33,27 @@ internal sealed class HostContext : ApplicationContext
         _bootFile = bootFile;
         _login = login;
         _scheduler = new WinFormsScheduler(SynchronizationContext.Current!);
-        _platform = new WindowsPlatform(_scheduler);
+        _platform = new WindowsPlatform(_scheduler, m => _log?.Log(m));
         _log = new DailyLog(_platform.DataDir);
+        _http = new WebHttp(_log.Log);
         _settings = new JsonSettings(Path.Combine(_platform.DataDir, "settings.json"));
         _platform.SessionEnding += () =>
         {
             _log.Log("session ending: stopping features");
             _runtime?.StopAll();
+            _settings.Save();
         };
+        // Posted: Quit destroys the window this arrives at.
+        _platform.QuitRequested += () => _scheduler.Post(Quit);
 
+        _featuresItem = new ToolStripMenuItem("Features");
+        _featuresItem.DropDown.Items.Add("-");   // so that it opens; filled when the menu does
         _widgetItem = new ToolStripMenuItem("Show desktop widget", null, (_, _) => ToggleWidget());
         _loginItem = new ToolStripMenuItem("Start at login", null, (_, _) => ToggleStartAtLogin());
         var menu = new ContextMenuStrip();
         menu.Items.Add(new ToolStripMenuItem("Hammerdeck for Windows (preview)") { Enabled = false });
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(_featuresItem);
         menu.Items.Add(_widgetItem);
         menu.Items.Add("Open usage folder", null, (_, _) => OpenFolder(UsageDir()));
         menu.Items.Add("Open logs", null, (_, _) => OpenFolder(_log.Folder));
@@ -53,6 +63,7 @@ internal sealed class HostContext : ApplicationContext
         menu.Items.Add("Quit Hammerdeck", null, (_, _) => Quit());
         menu.Opening += (_, _) =>
         {
+            ListFeatures(_featuresItem, _runtime?.Features() ?? [], ToggleFeature);
             _widgetItem.Checked = _settings.Get(WidgetKey) as bool? ?? true;
             _loginItem.Checked = _login.Enabled;
         };
@@ -63,6 +74,13 @@ internal sealed class HostContext : ApplicationContext
             Text = "Hammerdeck",
             ContextMenuStrip = menu,
             Visible = true,
+        };
+        _settings.SaveFailed += error =>
+        {
+            _log.Log($"host: settings.json could not be saved: {error}");
+            _tray.ShowBalloonTip(5000, "Hammerdeck",
+                "settings.json could not be saved. Your changes work for now, but may be lost when Hammerdeck quits. See Open logs.",
+                ToolTipIcon.Warning);
         };
 
         Start();
@@ -79,17 +97,23 @@ internal sealed class HostContext : ApplicationContext
         _platform.ResetForeground();
         var front = _platform.FrontmostApp();
         _log.Log($"host: frontmost {front?.Name ?? "none"} ({front?.Id ?? "-"}), idle {_platform.IdleSeconds():0}s, start at login {(_login.Enabled ? "on" : "off")}");
-        _runtime = new HostRuntime(_platform, _scheduler, _settings, _log, _widgets);
+        _runtime = new HostRuntime(_platform, _scheduler, _settings, _log, _widgets, _panels, _http);
         if (!_runtime.Boot(_bootFile, _appDir))
         {
             _tray.ShowBalloonTip(5000, "Hammerdeck", "The Lua platform failed to start. See Open logs.", ToolTipIcon.Error);
+            return;
         }
+        // A mistyped option (they are edited by hand) must not leave a feature off in silence.
+        var failed = _runtime.Features().Where(f => f.Error != null).Select(f => f.Name).ToList();
+        if (failed.Count > 0)
+            _tray.ShowBalloonTip(5000, "Hammerdeck", $"Failed to start: {string.Join(", ", failed)}. See Open logs.", ToolTipIcon.Error);
     }
 
     private void Stop()
     {
         _runtime?.Dispose();
         _runtime = null;
+        _settings.Save();   // once more, if an earlier one failed
     }
 
     private void Restart()
@@ -106,6 +130,34 @@ internal sealed class HostContext : ApplicationContext
         _tray.Visible = false;
         _platform.Dispose();
         ExitThread();
+    }
+
+    // Filled anew each time the menu opens.
+    internal static void ListFeatures(ToolStripMenuItem menu, IReadOnlyList<FeatureRow> features, Action<FeatureRow> toggle)
+    {
+        foreach (var old in menu.DropDownItems.Cast<ToolStripItem>().ToList()) old.Dispose();
+        foreach (var f in features)
+        {
+            var item = new ToolStripMenuItem(f.Error == null ? f.Name : f.Name + " (failed, see Open logs)")
+            {
+                Checked = f.Enabled, ToolTipText = f.Description,
+            };
+            item.Click += (_, _) => toggle(f);
+            menu.DropDownItems.Add(item);
+        }
+        menu.Enabled = menu.DropDownItems.Count > 0;
+    }
+
+    private void ToggleFeature(FeatureRow feature)
+    {
+        _runtime?.SetEnabled(feature.Id, !feature.Enabled);
+        var now = _runtime?.Features().FirstOrDefault(f => f.Id == feature.Id);
+        if (now?.Error != null)
+            _tray.ShowBalloonTip(5000, "Hammerdeck", $"{now.Name} failed to start. See Open logs.", ToolTipIcon.Error);
+        // Something that acts at a fixed time (sleep_schedule) says so when it is switched on,
+        // not first when that time comes.
+        else if (now is { Enabled: true, Times.Count: > 0 })
+            _panels.Notify(now.Name, string.Join("\n", now.Times.Select(t => $"{t.At}  {t.What}")));
     }
 
     private void ToggleWidget()

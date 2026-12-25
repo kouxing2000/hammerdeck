@@ -58,8 +58,77 @@ public sealed class SettingsTests : IDisposable
         JsonSettings s;
         using (new FileStream(File_, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) s = new JsonSettings(File_);
         Assert.NotNull(s.LoadError);
-        s.Set("b", 2L);
+        using (new FileStream(File_, FileMode.Open, FileAccess.Read, FileShare.None)) s.Set("b", 2L);
         Assert.Equal("""{ "a": 1 }""", File.ReadAllText(File_));
+        s.Set("c", 3L);      // readable now: what is in it stays, what is new is added
+        Assert.Equal([1L, 2L, 3L], Values(new JsonSettings(File_), "a", "b", "c"));
+    }
+
+    private static object?[] Values(JsonSettings s, params string[] keys) => keys.Select(s.Get).ToArray();
+
+    [Fact]
+    public void An_edit_not_yet_reloaded_survives_a_set()
+    {
+        var s = new JsonSettings(File_);
+        s.Set("sleepAt", "00:30");
+        s.Set("old", true);
+        File.WriteAllText(File_, """{ "sleepAt": "23:45", "new": 1 }""");
+        s.Set("enabled", true);                       // a switch in the tray, say
+        Assert.Equal("00:30", s.Get("sleepAt"));      // the edit takes effect with Reload
+        s.Load();
+        Assert.Equal(["23:45", 1L, true, null], Values(s, "sleepAt", "new", "enabled", "old"));
+    }
+
+    [Fact]
+    public void An_edit_that_is_only_half_done_is_not_overwritten()
+    {
+        const string half = """{ "a": 1, "b": """;
+        var s = new JsonSettings(File_);
+        s.Set("a", 1L);
+        File.WriteAllText(File_, half);
+        s.Set("c", 3L);
+        Assert.Equal(half, File.ReadAllText(File_));
+        File.WriteAllText(File_, """{ "a": 1, "b": 2 }""");
+        s.Load();
+        Assert.Equal([1L, 2L, 3L], Values(s, "a", "b", "c"));
+    }
+
+    [Fact]
+    public void A_change_that_cannot_be_saved_takes_effect_and_is_saved_later()
+    {
+        var s = new JsonSettings(File_);
+        s.Set("a", 1L);
+        s.Set("gone", 1L);
+        var failures = new List<string>();
+        s.SaveFailed += failures.Add;
+        File.SetAttributes(File_, FileAttributes.ReadOnly);
+        s.Set("a", 2L);
+        s.Set("gone", null);
+        Assert.Equal(2L, s.Get("a"));
+        Assert.Single(failures);
+        File.SetAttributes(File_, FileAttributes.Normal);
+        s.Save();
+        Assert.Equal([2L, null], Values(new JsonSettings(File_), "a", "gone"));
+    }
+
+    [Fact]
+    public void A_feature_starts_even_when_its_switch_cannot_be_saved()
+    {
+        var s = new JsonSettings(File_);
+        s.Set("hammerdeck.enabled.usage_stats", false);
+        File.SetAttributes(File_, FileAttributes.ReadOnly);
+        try
+        {
+            var log = new ListLog();
+            var scheduler = new ManualScheduler();
+            using var rt = new HostRuntime(new FakePlatform(_dir), scheduler, s, log, new FakeWidgets(), new FakePanels(), new FakeHttp());
+            Assert.True(rt.Boot(Repo.BootFile, Repo.AppDir), string.Join("\n", log.Lines));
+            Assert.Equal(0, scheduler.TimerCount);
+            rt.SetEnabled("sleep_schedule", true);
+            Assert.True(rt.Features().Single(f => f.Id == "sleep_schedule").Enabled);
+            Assert.Equal(1, scheduler.TimerCount);
+        }
+        finally { File.SetAttributes(File_, FileAttributes.Normal); }
     }
 
     [Fact]

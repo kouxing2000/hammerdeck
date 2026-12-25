@@ -10,6 +10,10 @@ internal sealed class FakePlatform(string home) : IPlatform
 {
     public string HomeDir { get; } = home.Replace('\\', '/');
     public string DataDir => HomeDir + "/AppData/Hammerdeck";
+    public string CacheDir => HomeDir + "/cache";
+    public readonly List<string> Calls = new();
+    public bool LockWorks { get; set; } = true;
+    public bool WallpaperWorks { get; set; } = true;
     public double Idle { get; set; }
     public AppInfo? Frontmost { get; set; }
     public string? Title { get; set; }
@@ -17,6 +21,14 @@ internal sealed class FakePlatform(string home) : IPlatform
     public double IdleSeconds() => Idle;
     public AppInfo? FrontmostApp() => Frontmost;
     public string? FocusedWindowTitle() => Title;
+    public bool LockScreen() { Calls.Add("lock"); return LockWorks; }
+    public void StartScreensaver() => Calls.Add("screensaver");
+    public void SystemSleep() => Calls.Add("sleep");
+    public bool SetWallpaper(string path, bool primaryOnly)
+    {
+        Calls.Add($"wallpaper {(primaryOnly ? "primary" : "all")} {path}");
+        return WallpaperWorks;
+    }
 
     public event Action<AppInfo>? AppActivated;
     public event Action<string>? SystemEvent;
@@ -114,6 +126,71 @@ internal sealed class FakeWidget(int screen) : IUsageWidget
     public bool Disposed { get; private set; }
     public void SetData(object? data) => Data = data;
     public void Dispose() => Disposed = true;
+}
+
+internal sealed class FakePanels : IPanelHost
+{
+    public readonly List<(string Title, string Text)> Notes = new();
+    public readonly List<string> Alerts = new();
+    public readonly List<FakeBanner> Banners = new();
+    public readonly List<FakeDialog> Dialogs = new();
+
+    public FakeDialog? OpenDialog => Dialogs.SingleOrDefault(d => !d.Closed);
+    public FakeBanner? OpenBanner => Banners.SingleOrDefault(b => !b.Closed);
+
+    public void Notify(string title, string text) => Notes.Add((title, text));
+    public void Alert(string text) => Alerts.Add(text);
+
+    public IBanner ShowBanner(string text)
+    {
+        Banners.Add(new FakeBanner { Text = text });
+        return Banners[^1];
+    }
+
+    public IDisposable AskChoice(string title, IReadOnlyList<string> infos, IReadOnlyList<ChoiceItem> items, Action<int?> onDone)
+    {
+        Dialogs.Add(new FakeDialog(title, infos, items, onDone));
+        return Dialogs[^1];
+    }
+}
+
+internal sealed class FakeBanner : IBanner
+{
+    public string Text = "";
+    public bool Closed { get; private set; }
+    public void SetText(string text) => Text = text;
+    public void Dispose() => Closed = true;
+}
+
+internal sealed record FakeDialog(string Title, IReadOnlyList<string> Infos, IReadOnlyList<ChoiceItem> Items,
+    Action<int?> OnDone) : IDisposable
+{
+    public bool Closed { get; private set; }
+    public void Choose(string startsWith) => OnDone(Items.ToList().FindIndex(i => i.Text.StartsWith(startsWith)));
+    public void Dispose() => Closed = true;
+}
+
+/// <summary>Requests wait until the test answers them.</summary>
+internal sealed class FakeHttp : IHttp
+{
+    public readonly List<FakeRequest> Requests = new();
+
+    public IDisposable Get(Uri url, IReadOnlyDictionary<string, string> headers, Action<int, string?> done) =>
+        Add(new FakeRequest(url.ToString(), null) { Headers = headers, Answer = done });
+
+    public IDisposable Download(Uri url, string path, Action<bool> done) =>
+        Add(new FakeRequest(url.ToString(), path) { Finish = done });
+
+    private FakeRequest Add(FakeRequest r) { Requests.Add(r); return r; }
+}
+
+internal sealed record FakeRequest(string Url, string? Path) : IDisposable
+{
+    public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
+    public Action<int, string?> Answer { get; init; } = (_, _) => { };
+    public Action<bool> Finish { get; init; } = _ => { };
+    public bool Cancelled { get; private set; }
+    public void Dispose() => Cancelled = true;
 }
 
 internal static class Repo

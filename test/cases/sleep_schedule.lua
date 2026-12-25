@@ -33,6 +33,26 @@ return {
         ok(fake.openDialog() == nil, "after snooze: no immediate re-warning")
         ok(fake.liveBanner() == nil, "after snooze: no countdown banner")
 
+        -- The screen turning off and on again must not bring the old time back.
+        fake.systemEvent("wake")
+        fake.clockOffset = fake.clockOffset + 7 * 60
+        fake.fireTimers("every", 10)
+        ok((fake.actions.sleep or 0) == 0, "a wake keeps a snooze that is still ahead")
+        fake.systemEvent("screenUnlock")
+        fake.clockOffset = fake.clockOffset + (24 * 60 - 7) * 60
+        fake.systemEvent("wake")                       -- the next night: the snooze is over
+        fake.fireTimers("every", 10)
+        local nextDlg = fake.openDialog()
+        ok(nextDlg ~= nil and nextDlg.actions[2] ~= nil, "a wake after the snooze is over offers it again")
+
+        -- A bad hard cap fails the start, not the warning just before the sleep.
+        registry.setEnabled("sleep_schedule", false)
+        local cap = fake.settings["hammerdeck.opt.sleep_schedule.hardCapAt"]
+        fake.settings["hammerdeck.opt.sleep_schedule.hardCapAt"] = "1.30"
+        registry.setEnabled("sleep_schedule", true)
+        ok(registry.failures().start.sleep_schedule ~= nil, "a bad hard cap time is reported at start")
+        fake.settings["hammerdeck.opt.sleep_schedule.hardCapAt"] = cap
+
         -- fresh enablement, inside the countdown window
         registry.setEnabled("sleep_schedule", false)
         fake.settings["hammerdeck.opt.sleep_schedule.sleepAt"] = minutesFromNow(4)
@@ -62,5 +82,21 @@ return {
 
         registry.setEnabled("sleep_schedule", false)
         ok(registry.liveHandleCount() == 0, "sleep_schedule disable left no live handles")
+
+        local accepted = {}
+        for _, option in ipairs({ "sleepAt", "hardCapAt" }) do
+            local key = "hammerdeck.opt.sleep_schedule." .. option
+            local valid = fake.settings[key]
+            for _, invalid in ipairs({ "25:30", "01:60" }) do
+                fake.settings[key] = invalid
+                registry.setEnabled("sleep_schedule", true)
+                if registry.failures().start.sleep_schedule == nil or registry.liveHandleCount() ~= 0 then
+                    accepted[#accepted + 1] = option .. "=" .. invalid
+                end
+                registry.setEnabled("sleep_schedule", false)
+            end
+            fake.settings[key] = valid
+        end
+        ok(#accepted == 0, "out-of-range schedule times must fail at enable: " .. table.concat(accepted, ", "))
     end,
 }

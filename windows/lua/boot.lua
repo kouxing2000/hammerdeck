@@ -18,7 +18,11 @@ local registry = require("platform.registry")
 
 require("platform.i18n").configure({ locale = adapter.locale(), log = adapter.log })
 
-local WINDOWS_FEATURES = { "usage_stats" }
+local WINDOWS_FEATURES = { "bing_daily", "break_reminder", "sleep_schedule", "usage_stats" }
+
+-- Started without being asked for. The rest wait for their switch in the tray menu:
+-- each changes something the user sees, and sleep_schedule puts the PC to sleep.
+local ON_FROM_THE_START = { "usage_stats" }
 
 -- loadCatalog, not loadFromDir: no feature dir is set, so registry.reload() also
 -- re-reads this list instead of rediscovering the whole of app/features.
@@ -26,9 +30,8 @@ local modules = {}
 for i, id in ipairs(WINDOWS_FEATURES) do modules[i] = "features." .. id end
 registry.loadCatalog(modules)
 
--- There is no Settings window on Windows yet, so a supported feature the user has
--- never toggled starts enabled (an explicit stored choice still wins).
-for _, id in ipairs(WINDOWS_FEATURES) do
+-- An explicit stored choice always wins.
+for _, id in ipairs(ON_FROM_THE_START) do
     if adapter.getSetting("hammerdeck.enabled." .. id, nil) == nil then
         registry.setEnabled(id, true)
     end

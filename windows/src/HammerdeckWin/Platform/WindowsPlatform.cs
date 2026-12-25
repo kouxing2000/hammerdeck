@@ -15,9 +15,15 @@ internal sealed class WindowsPlatform : IPlatform
     public event Action<AppInfo>? AppActivated;
     public event Action<string>? SystemEvent;
     public event Action? SessionEnding;
+    /// <summary>Another process asked this one to quit (Hammerdeck.exe --quit).</summary>
+    public event Action? QuitRequested;
 
-    public WindowsPlatform(IScheduler scheduler)
+    private readonly Action<string> _log;
+    private string? _cacheDir;
+
+    public WindowsPlatform(IScheduler scheduler, Action<string> log)
     {
+        _log = log;
         HomeDir = Slashes(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         DataDir = Slashes(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Hammerdeck"));
         Directory.CreateDirectory(DataDir);
@@ -26,7 +32,8 @@ internal sealed class WindowsPlatform : IPlatform
             app => AppActivated?.Invoke(app));
         _apps.Reset();
         _foreground = new ForegroundWatcher(_apps.OnForeground);
-        _events = new SystemEventWindow(e => SystemEvent?.Invoke(e), () => SessionEnding?.Invoke());
+        _events = new SystemEventWindow(e => SystemEvent?.Invoke(e), () => SessionEnding?.Invoke(),
+            () => QuitRequested?.Invoke());
     }
 
     public string HomeDir { get; }
@@ -59,6 +66,34 @@ internal sealed class WindowsPlatform : IPlatform
         Win32.GetWindowText(hwnd, sb, sb.Capacity);
         return sb.ToString();
     }
+
+    // Under LocalAppData: it does not roam, and nothing in it matters. macOS empties
+    // its cache folder by itself; here the old files go when the app starts.
+    public string CacheDir
+    {
+        get
+        {
+            if (_cacheDir != null) return _cacheDir;
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Hammerdeck", "cache");
+            Directory.CreateDirectory(dir);
+            RemoveOldFiles(dir, days: 30);
+            return _cacheDir = Slashes(dir);
+        }
+    }
+
+    internal static void RemoveOldFiles(string dir, int days)
+    {
+        foreach (var file in Directory.GetFiles(dir))
+        {
+            try { if (File.GetLastWriteTime(file) < DateTime.Now.AddDays(-days)) File.Delete(file); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    public bool LockScreen() => Power.Lock(_log);
+    public void StartScreensaver() => Power.StartScreensaver(_events.Handle, _log);
+    public void SystemSleep() => Power.Sleep(_log);
+    public bool SetWallpaper(string path, bool primaryOnly) => Wallpaper.Set(path, primaryOnly, _log);
 
     public void Dispose()
     {
@@ -96,14 +131,16 @@ internal sealed class WindowsPlatform : IPlatform
         private readonly Action<string> _emit;
         private readonly PresenceTracker _presence;
         private readonly Action _sessionEnding;
+        private readonly Action _quit;
         private readonly IntPtr _powerNotify;
 
-        public SystemEventWindow(Action<string> emit, Action sessionEnding)
+        public SystemEventWindow(Action<string> emit, Action sessionEnding, Action quit)
         {
             _emit = emit;
             _presence = new PresenceTracker(emit);
             _sessionEnding = sessionEnding;
-            CreateHandle(new CreateParams { Caption = "Hammerdeck.SystemEvents" });
+            _quit = quit;
+            CreateHandle(new CreateParams { Caption = RunningCopy.WindowTitle });
             Win32.WTSRegisterSessionNotification(Handle, Win32.NOTIFY_FOR_THIS_SESSION);
             var guid = Win32.GUID_CONSOLE_DISPLAY_STATE;
             _powerNotify = Win32.RegisterPowerSettingNotification(Handle, ref guid, Win32.DEVICE_NOTIFY_WINDOW_HANDLE);
@@ -146,6 +183,10 @@ internal sealed class WindowsPlatform : IPlatform
                 case Win32.WM_DISPLAYCHANGE:
                     _emit("screenChanged");
                     break;
+
+                case RunningCopy.WM_QUIT_PLEASE:
+                    _quit();
+                    return;
 
                 case Win32.WM_QUERYENDSESSION:
                     m.Result = new IntPtr(1);

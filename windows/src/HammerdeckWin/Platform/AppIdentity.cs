@@ -34,6 +34,8 @@ internal static class AppIdentity
     {
         var exe = Path.GetFileName(exePath);
         if (KnownNames.TryGetValue(exe, out var known)) return known;
+        // A running screensaver counts like the lock screen: nobody is using an app.
+        if (exe.EndsWith(".scr", StringComparison.OrdinalIgnoreCase)) return "loginwindow";
         var desc = fileDescription?.Trim();
         if (!string.IsNullOrEmpty(desc)) return desc;
         return Path.GetFileNameWithoutExtension(exe);

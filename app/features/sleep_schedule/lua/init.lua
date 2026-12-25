@@ -15,9 +15,10 @@
 local CHECK_INTERVAL = 10   -- seconds between schedule checks
 
 local function timeToSecs(hhmm)
-    local h, m = tostring(hhmm):match("^(%d+):(%d+)$")
-    assert(h, "sleep_schedule: bad time string '" .. tostring(hhmm) .. "' (want HH:MM)")
-    return (tonumber(h) * 3600 + tonumber(m) * 60) % 86400
+    local h, m = tostring(hhmm):match("^(%d%d?):(%d%d)$")
+    assert(h and tonumber(h) < 24 and tonumber(m) < 60,
+        "sleep_schedule: bad time string '" .. tostring(hhmm) .. "' (want HH:MM)")
+    return tonumber(h) * 3600 + tonumber(m) * 60
 end
 
 local function formatTime(totalSecs)
@@ -83,6 +84,7 @@ return {
             warningShown = false,
             snoozed = false,
             effectiveSleepSecs = nil,   -- overridden when snoozed
+            snoozedUntil = nil,         -- when the snoozed sleep is due (ctx.now() time)
             lastSecsLeft = nil,         -- detects day rollover
             banner = nil,
             warnDialog = nil,
@@ -131,6 +133,7 @@ return {
             s.warningShown = false
             s.snoozed = false
             s.effectiveSleepSecs = nil
+            s.snoozedUntil = nil
             dismissBanner()
             dismissWarnDialog()
         end
@@ -156,6 +159,7 @@ return {
         local function doSnooze()
             s.effectiveSleepSecs = snoozeTargetSecs()
             s.snoozed = true
+            s.snoozedUntil = ctx.now() + secondsUntilSleep()
             s.warningShown = false
             dismissBanner()
             ctx.log("snoozed, new sleep time " .. formatTime(s.effectiveSleepSecs))
@@ -245,15 +249,25 @@ return {
         -- The polling timer doesn't fire while asleep, and the day-rollover
         -- heuristic misses sleeps that begin mid-warning. Reset on wake/unlock
         -- so stale UI is cleared and check() recomputes fresh.
+        -- A snooze still ahead is the user's choice for tonight, not stale state: a
+        -- screen that turned off for a minute must not bring the old time back.
         local function onWake()
-            resetState()
+            if s.snoozedUntil and ctx.now() < s.snoozedUntil then
+                s.warningShown = false
+                dismissBanner()
+                dismissWarnDialog()
+            else
+                resetState()
+            end
             s.lastSecsLeft = nil
-            ctx.log("wake/unlock, state reset")
+            ctx.log("wake/unlock, state reset"
+                .. (s.snoozed and ", snooze until " .. formatTime(s.effectiveSleepSecs) .. " kept" or ""))
         end
         ctx.onSystemEvent("wake", onWake)
         ctx.onSystemEvent("screenUnlock", onWake)
 
         ctx.log("started (sleep at " .. formatTime(baseSleepSecs())
+            .. ", hard cap " .. formatTime(hardCapSecs())   -- also: a bad time fails here, not at the warning
             .. (isWeekendNight(ctx.now()) and ", weekend shift" or "") .. ")")
     end,
 }

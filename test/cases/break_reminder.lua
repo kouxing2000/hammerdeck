@@ -134,6 +134,33 @@ return {
         ok(fake.actions.lock == locks + 1 and #fake.alerts == alerts,
            "granted: the screen locks, with nothing to report")
 
+        local stalled = {}
+        for _, choice in ipairs({ "Start Screensaver", "Lock Screen" }) do
+            fake.axTrusted = choice ~= "Lock Screen"
+            local rest = openRestDialog()
+            ok(rest ~= nil, choice .. ": initial rest dialog opens")
+            local saves, sleeps, locksBefore = fake.actions.screensaver, fake.actions.sleep, fake.actions.lock
+            rest.choose(choice)
+            ok(fake.actions.screensaver == saves + (fake.axTrusted and 1 or 0)
+                and fake.actions.sleep == sleeps and fake.actions.lock == locksBefore,
+                choice .. ": the machine neither locks nor sleeps")
+            ok(fake.openDialog() == nil, choice .. ": the rest dialog closes")
+
+            -- A short break ends with activity and no system watcher event.
+            fake.clockOffset = fake.clockOffset + 5
+            fake.idle = 0
+            ok(fake.fireTimers("every", 5) == 1, choice .. ": the next active tick runs")
+            fake.clockOffset = fake.clockOffset + 25 * 60
+            fake.idle = 3
+            local fired = fake.fireTimers("after", 25 * 60)
+            if fired ~= 1 or fake.openDialog() == nil then
+                stalled[#stalled + 1] = choice
+            end
+        end
+        fake.axTrusted = true
+        ok(#stalled == 0, "the next work cycle must reopen the rest dialog after: "
+            .. table.concat(stalled, ", "))
+
         -- Going down is the LAST boundary: registry.stopAll runs on quit, and
         -- disable/reload take the same path, so an ordinary Quit must not drop the
         -- accrual since the last checkpoint out of "Worked today".

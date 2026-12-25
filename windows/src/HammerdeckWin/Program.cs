@@ -19,6 +19,8 @@ internal static class Program
             return 0;
         }
 
+        if (args.Contains("--quit")) return RunningCopy.Quit() ? 0 : 1;
+
         using var single = new Mutex(true, @"Local\Hammerdeck.Windows", out bool first);
         if (!first) return 0;
 
