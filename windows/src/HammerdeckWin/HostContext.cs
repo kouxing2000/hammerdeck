@@ -43,6 +43,8 @@ internal sealed class HostContext : ApplicationContext
             _runtime?.StopAll();
             _settings.Save();
         };
+        // Posted: Quit destroys the window this arrives at.
+        _platform.QuitRequested += () => _scheduler.Post(Quit);
 
         _featuresItem = new ToolStripMenuItem("Features");
         _featuresItem.DropDown.Items.Add("-");   // so that it opens; filled when the menu does

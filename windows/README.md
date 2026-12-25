@@ -14,9 +14,22 @@ Today the Windows host runs one feature, **usage_stats**: per-app focus time and
 sessions written to the same daily CSVs as on macOS (`~/.computer-usage/YYYY-MM/`),
 plus the desktop widget.
 
-## Build, test, run
+## Install
 
-Needs the .NET 10 SDK (`winget install Microsoft.DotNet.SDK.10`).
+Needs the .NET 10 SDK (`winget install Microsoft.DotNet.SDK.10`). From a PowerShell window
+opened from the Start menu, in the checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows/install.ps1
+```
+
+It builds the app and puts it, with its own copy of the Lua under `app/`, into
+`%LOCALAPPDATA%\Programs\Hammerdeck`, adds a Start menu entry and starts it. The checkout
+can then change or move without touching the installed copy. Run it again to update.
+`-StartAtLogin` also starts Hammerdeck at sign-in; if that was already on, it moves to the
+installed copy. `-Uninstall` removes the app and keeps settings, logs and usage data.
+
+## Build, test, run from the checkout
 
 ```powershell
 dotnet build windows/HammerdeckWin.slnx
@@ -37,7 +50,8 @@ Start it from Explorer, not from a terminal inside a packaged (MSIX) app. A proc
 started there can be closed when that app updates, and its `%APPDATA%` and registry
 writes can land in the app's private copy.
 
-The running exe is locked, so Quit before rebuilding.
+Only one copy runs at a time, installed or not: Quit it first, or run
+`Hammerdeck.exe --quit`. A running exe is also locked, so quit before rebuilding.
 
 The shared headless Lua suite also runs on Windows, on the same Lua engine the
 host embeds (`io.popen` goes through Git Bash for the suite's `ls`/`find`):
@@ -139,8 +153,7 @@ Every other app uses its exe's FileDescription. See `Platform/AppIdentity.cs`.
 - **Other features.** Each one needs its natives in `Bridge/` before its id joins
   `WINDOWS_FEATURES`. A missing native is logged once as
   `native.<name> is not implemented by the Windows host`.
-- **Packaging.** No installer, no bundled `app/`; start-at-login points at the build
-  output.
+- **Packaging.** `install.ps1` builds from a checkout; there is no signed download.
 - **Non-ASCII paths.** Lua's `io.open` uses the ANSI code page, so a home folder
   with non-ASCII characters would break file IO.
 - **Engine skew.** KeraLua ships Lua 5.4.9; macOS embeds the vendored 5.4.7.

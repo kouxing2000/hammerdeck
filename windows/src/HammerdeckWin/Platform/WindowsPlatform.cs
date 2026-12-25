@@ -15,6 +15,8 @@ internal sealed class WindowsPlatform : IPlatform
     public event Action<AppInfo>? AppActivated;
     public event Action<string>? SystemEvent;
     public event Action? SessionEnding;
+    /// <summary>Another process asked this one to quit (Hammerdeck.exe --quit).</summary>
+    public event Action? QuitRequested;
 
     private readonly Action<string> _log;
     private string? _cacheDir;
@@ -30,7 +32,8 @@ internal sealed class WindowsPlatform : IPlatform
             app => AppActivated?.Invoke(app));
         _apps.Reset();
         _foreground = new ForegroundWatcher(_apps.OnForeground);
-        _events = new SystemEventWindow(e => SystemEvent?.Invoke(e), () => SessionEnding?.Invoke());
+        _events = new SystemEventWindow(e => SystemEvent?.Invoke(e), () => SessionEnding?.Invoke(),
+            () => QuitRequested?.Invoke());
     }
 
     public string HomeDir { get; }
@@ -128,14 +131,16 @@ internal sealed class WindowsPlatform : IPlatform
         private readonly Action<string> _emit;
         private readonly PresenceTracker _presence;
         private readonly Action _sessionEnding;
+        private readonly Action _quit;
         private readonly IntPtr _powerNotify;
 
-        public SystemEventWindow(Action<string> emit, Action sessionEnding)
+        public SystemEventWindow(Action<string> emit, Action sessionEnding, Action quit)
         {
             _emit = emit;
             _presence = new PresenceTracker(emit);
             _sessionEnding = sessionEnding;
-            CreateHandle(new CreateParams { Caption = "Hammerdeck.SystemEvents" });
+            _quit = quit;
+            CreateHandle(new CreateParams { Caption = RunningCopy.WindowTitle });
             Win32.WTSRegisterSessionNotification(Handle, Win32.NOTIFY_FOR_THIS_SESSION);
             var guid = Win32.GUID_CONSOLE_DISPLAY_STATE;
             _powerNotify = Win32.RegisterPowerSettingNotification(Handle, ref guid, Win32.DEVICE_NOTIFY_WINDOW_HANDLE);
@@ -178,6 +183,10 @@ internal sealed class WindowsPlatform : IPlatform
                 case Win32.WM_DISPLAYCHANGE:
                     _emit("screenChanged");
                     break;
+
+                case RunningCopy.WM_QUIT_PLEASE:
+                    _quit();
+                    return;
 
                 case Win32.WM_QUERYENDSESSION:
                     m.Result = new IntPtr(1);

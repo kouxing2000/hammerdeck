@@ -100,6 +100,9 @@ internal static class Win32
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool LockWorkStation();
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string? className, string? title);
+
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
