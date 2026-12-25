@@ -10,6 +10,7 @@ internal sealed class WindowsKeyboard : NativeWindow, IKeyboard, IDisposable
     private readonly Dictionary<int, (Modifiers Modifiers, int Key, Action Pressed)> _shortcuts = new();
     private readonly int _level = Win32.IntegrityLevel((uint)Environment.ProcessId) ?? 0;
     private int _lastId;
+    private CapsHook? _caps;
 
     public WindowsKeyboard(Action<string> log)
     {
@@ -42,7 +43,35 @@ internal sealed class WindowsKeyboard : NativeWindow, IKeyboard, IDisposable
     {
         // One that was still in the queue when its shortcut was given up is no longer in the list.
         if (m.Msg == Win32.WM_HOTKEY && _shortcuts.TryGetValue((int)m.WParam, out var shortcut)) shortcut.Pressed();
+        else if (m.Msg == CapsHook.WM_CAPS_KEY) PressedWithCaps((int)m.WParam, repeats: m.LParam != 0);
+        else if (m.Msg == CapsHook.WM_CAPS_LOCK) Press(Modifiers.None, CapsKeys.CapsLock);
         else base.WndProc(ref m);
+    }
+
+    /// <summary>Caps Lock, held, is Ctrl+Alt+Shift: what the shared Lua's Hyper (⌃⌥⌘) is here.</summary>
+    /// <exception cref="Win32Exception">Windows does not let us have it.</exception>
+    public bool CapsIsHyper
+    {
+        get => _caps != null;
+        set
+        {
+            if (value) _caps ??= new CapsHook(Handle, window => CanReach(window));
+            else
+            {
+                _caps?.Dispose();
+                _caps = null;
+            }
+        }
+    }
+
+    // Our own shortcuts are run from here, with no modifier key pressed for anyone to see: an
+    // input method would act on a Shift that comes and goes. Any other program gets the keys.
+    private void PressedWithCaps(int key, bool repeats)
+    {
+        var modifiers = KeyNames.Hyper | Held();
+        var ours = _shortcuts.Values.Where(s => s.Modifiers == modifiers && s.Key == key).Select(s => s.Pressed).FirstOrDefault();
+        if (ours == null) Press(modifiers, key);
+        else if (!repeats) ours();
     }
 
     private static readonly (Modifiers Modifier, int Key)[] ModifierKeys =
@@ -52,7 +81,7 @@ internal sealed class WindowsKeyboard : NativeWindow, IKeyboard, IDisposable
 
     public Modifiers Held() => ModifierKeys.Where(m => IsDown(m.Key)).Aggregate(Modifiers.None, (all, m) => all | m.Modifier);
 
-    public bool IsDown(int key) => (Win32.GetAsyncKeyState(key) & 0x8000) != 0;
+    public bool IsDown(int key) => (Win32.GetAsyncKeyState(key) & 0x8000) != 0 || _caps?.Holds(key) == true;
 
     // A process that will not say (a protected one) is given the benefit of the doubt.
     public bool CanReach(long window)
@@ -112,6 +141,7 @@ internal sealed class WindowsKeyboard : NativeWindow, IKeyboard, IDisposable
 
     public void Dispose()
     {
+        CapsIsHyper = false;
         foreach (var id in _shortcuts.Keys) Win32.UnregisterHotKey(Handle, id);
         _shortcuts.Clear();
         DestroyHandle();

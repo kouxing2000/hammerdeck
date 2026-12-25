@@ -40,6 +40,8 @@ internal sealed class WindowsPlatform : IPlatform
     }
 
     public IKeyboard Keyboard => _keyboard;
+    /// <inheritdoc cref="WindowsKeyboard.CapsIsHyper"/>
+    public bool CapsIsHyper { get => _keyboard.CapsIsHyper; set => _keyboard.CapsIsHyper = value; }
     public IClipboard Clipboard { get; }
     public long FocusedWindow() => Win32.GetForegroundWindow().ToInt64();
 

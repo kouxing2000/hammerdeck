@@ -17,6 +17,9 @@ public enum Modifiers { None = 0, Alt = 1, Ctrl = 2, Shift = 4, Win = 8 }
 /// </remarks>
 internal static partial class KeyNames
 {
+    /// <summary>⌃⌥⌘, the set most of the shared shortcuts use.</summary>
+    public const Modifiers Hyper = Modifiers.Ctrl | Modifiers.Alt | Modifiers.Shift;
+
     private static readonly Dictionary<string, char> Glyphs = new(StringComparer.OrdinalIgnoreCase)
     {
         ["cmd"] = '⌘', ["command"] = '⌘', ["alt"] = '⌥', ["option"] = '⌥',

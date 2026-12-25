@@ -10,12 +10,14 @@ internal sealed class HostContext : ApplicationContext
 {
     private const string WidgetKey = "hammerdeck.opt.usage_stats.showWidget";
     private const string DirKey = "hammerdeck.opt.usage_stats.dir";
+    private const string CapsKey = "hammerdeck.capsHyper";   // the macOS host has the same one
 
     private readonly string _appDir;
     private readonly string _bootFile;
     private readonly NotifyIcon _tray;
     private readonly ToolStripMenuItem _featuresItem;
     private readonly ToolStripMenuItem _widgetItem;
+    private readonly ToolStripMenuItem _capsItem;
     private readonly ToolStripMenuItem _loginItem;
     private readonly StartAtLogin _login;
     private readonly WindowsPlatform _platform;
@@ -49,6 +51,7 @@ internal sealed class HostContext : ApplicationContext
         _featuresItem = new ToolStripMenuItem("Features");
         _featuresItem.DropDown.Items.Add("-");   // so that it opens; filled when the menu does
         _widgetItem = new ToolStripMenuItem("Show desktop widget", null, (_, _) => ToggleWidget());
+        _capsItem = new ToolStripMenuItem("Caps Lock as Ctrl+Alt+Shift", null, (_, _) => ToggleCaps());
         _loginItem = new ToolStripMenuItem("Start at login", null, (_, _) => ToggleStartAtLogin());
         var menu = new ContextMenuStrip();
         menu.Items.Add(new ToolStripMenuItem("Hammerdeck for Windows (preview)") { Enabled = false });
@@ -58,6 +61,7 @@ internal sealed class HostContext : ApplicationContext
         menu.Items.Add("Open usage folder", null, (_, _) => OpenFolder(UsageDir()));
         menu.Items.Add("Open logs", null, (_, _) => OpenFolder(_log.Folder));
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(_capsItem);
         menu.Items.Add(_loginItem);
         menu.Items.Add("Reload", null, (_, _) => Restart());
         menu.Items.Add("Quit Hammerdeck", null, (_, _) => Quit());
@@ -65,6 +69,7 @@ internal sealed class HostContext : ApplicationContext
         {
             ListFeatures(_featuresItem, _runtime?.Features() ?? [], ToggleFeature);
             _widgetItem.Checked = _settings.Get(WidgetKey) as bool? ?? true;
+            _capsItem.Checked = _platform.CapsIsHyper;
             _loginItem.Checked = _login.Enabled;
         };
 
@@ -94,9 +99,10 @@ internal sealed class HostContext : ApplicationContext
             var kept = _settings.BadCopy is string copy ? $" Your version is kept as {Path.GetFileName(copy)}." : "";
             _tray.ShowBalloonTip(5000, "Hammerdeck", $"settings.json could not be read, so it was not used.{kept}", ToolTipIcon.Warning);
         }
+        ApplyCaps();
         _platform.ResetForeground();
         var front = _platform.FrontmostApp();
-        _log.Log($"host: frontmost {front?.Name ?? "none"} ({front?.Id ?? "-"}), idle {_platform.IdleSeconds():0}s, start at login {(_login.Enabled ? "on" : "off")}");
+        _log.Log($"host: frontmost {front?.Name ?? "none"} ({front?.Id ?? "-"}), idle {_platform.IdleSeconds():0}s, start at login {(_login.Enabled ? "on" : "off")}, Caps Lock as a modifier {(_platform.CapsIsHyper ? "on" : "off")}");
         _runtime = new HostRuntime(_platform, _scheduler, _settings, _log, _widgets, _panels, _http);
         if (!_runtime.Boot(_bootFile, _appDir))
         {
@@ -173,6 +179,31 @@ internal sealed class HostContext : ApplicationContext
         bool on = _settings.Get(WidgetKey) as bool? ?? true;
         _settings.Set(WidgetKey, !on);
         _runtime?.OptionChanged("usage_stats", "showWidget");
+    }
+
+    private void ToggleCaps()
+    {
+        _settings.Set(CapsKey, !_platform.CapsIsHyper);
+        if (!ApplyCaps()) _settings.Set(CapsKey, false);
+        else if (_platform.CapsIsHyper)
+            _panels.Notify("Caps Lock is now Ctrl+Alt+Shift", "Hold it and press another key. Tap it twice for the normal Caps Lock.");
+        else _panels.Notify("Caps Lock", "It works normally again.");
+        _log.Log($"host: Caps Lock as a modifier {(_platform.CapsIsHyper ? "on" : "off")}");
+    }
+
+    private bool ApplyCaps()
+    {
+        try
+        {
+            _platform.CapsIsHyper = _settings.Get(CapsKey) is true;
+            return true;
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            _log.Log($"host: no keyboard hook for Caps Lock: {e.Message}");
+            _tray.ShowBalloonTip(5000, "Hammerdeck", "Windows does not let Hammerdeck take over Caps Lock. See Open logs.", ToolTipIcon.Error);
+            return false;
+        }
     }
 
     private void ToggleStartAtLogin()

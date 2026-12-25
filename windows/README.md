@@ -40,8 +40,8 @@ windows/src/HammerdeckWin/bin/Debug/net10.0-windows/Hammerdeck.exe
 
 The exe finds `app/` by walking up from its own folder, so run it from a checkout,
 or pass `--app <dir>` / set `HAMMERDECK_APP_DIR`. It lives in the tray: switch features
-on and off, show/hide the widget, open the usage folder or the logs, Start at login,
-Reload, Quit.
+on and off, show/hide the widget, open the usage folder or the logs, use Caps Lock as a
+modifier, Start at login, Reload, Quit.
 
 **Start at login** writes a per-user `Run` registry entry for the exe you are
 running; `Hammerdeck.exe --start-at-login on|off` does the same without the tray.
@@ -129,6 +129,15 @@ That is Ctrl+Alt+V, and Ctrl+Shift+A followed by D.
 - A generated password is marked so that the clipboard history (Win+V), the cloud clipboard
   and clipboard tools leave it out. `plain_paste` keeps that mark when it cleans such text.
 
+### Caps Lock as Ctrl+Alt+Shift
+
+Off at first; switch it on in the tray menu (`hammerdeck.capsHyper` in `settings.json`). Hold
+Caps Lock and press P, and it is Ctrl+Alt+Shift+P: for the shortcuts above and for those of
+any other program. Two quick taps are the normal Caps Lock, one tap does nothing.
+
+A program that runs as administrator keeps its keys to itself. While one is in front, Caps
+Lock is the normal one; Ctrl+Alt+Shift+P itself still works there.
+
 ## Layout
 
 | macOS | Windows | Role |
@@ -136,6 +145,7 @@ That is Ctrl+Alt+V, and Ctrl+Shift+A followed by D.
 | `app/hammerdeck.lua` | `windows/lua/boot.lua` | entry script; Windows loads only `WINDOWS_FEATURES` |
 | `LuaState.swift` | `src/HammerdeckWin/Bridge/LuaHost.cs` | Lua state, marshaling, callbacks |
 | `Native.swift` + `Native+*.swift` | `Bridge/Native.cs` + `Native.*.cs` | the `native` table, one file per domain |
+| `CapsHyperTap.swift` | `Platform/CapsKeys.cs` (the rules), `Platform/CapsHook.cs` (`WH_KEYBOARD_LL`) | Caps Lock as a modifier |
 | `UsageWidgetPanel.swift` | `Ui/UsageWidgetForm.cs` | desktop widget, drawn from `snapshot()` data |
 | defaults domain `Hammerdeck` | `%APPDATA%\Hammerdeck\settings.json` | settings (same `hammerdeck.*` keys) |
 | `~/Library/Application Support/Hammerdeck/logs` | `%APPDATA%\Hammerdeck\logs` | daily log |
@@ -198,6 +208,7 @@ Every other app uses its exe's FileDescription. See `Platform/AppIdentity.cs`.
 - **Settings UI.** None yet: the tray switches features on and off, and options are
   edited in `settings.json` (then Reload). A file that cannot be parsed is not used; it
   is kept as `settings.json.bad`.
+- **The card of shortcuts.** On macOS it appears while Caps Lock is held; here nothing does.
 - **Shortcuts that hide one another.** `bind_hotkey` refuses `shadow`, which the keyboard modes
   of the window features need. The three keypad keys a PC does not have on their own
   (`keypadenter`, `keypadequals`, `keypadclear`) are unknown keys here.

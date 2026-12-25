@@ -147,5 +147,59 @@ public class RealInputTests
         other.Register(all, f20, () => { }).Dispose();
     }
 
+    [Fact]
+    public void A_key_pressed_with_caps_lock_runs_our_shortcut()
+    {
+        const int f20 = 0x83;
+        using var keyboard = new WindowsKeyboard(_ => { });
+        int pressed = 0;
+        using var shortcut = keyboard.Register(KeyNames.Hyper, f20, () => pressed++);
+        SendMessage(keyboard.Handle, CapsHook.WM_CAPS_KEY, f20, 0);
+        SendMessage(keyboard.Handle, CapsHook.WM_CAPS_KEY, f20, 1);   // held down
+        Assert.Equal(1, pressed);
+    }
+
+    private sealed class Inbox : NativeWindow
+    {
+        public readonly List<(int Message, int Key, int Repeats)> Got = new();
+        public Inbox() => CreateHandle(new CreateParams { Parent = Win32.HWND_MESSAGE });
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg is CapsHook.WM_CAPS_KEY or CapsHook.WM_CAPS_LOCK) Got.Add((m.Msg, (int)m.WParam, (int)m.LParam));
+            else base.WndProc(ref m);
+        }
+    }
+
+    // The real hook, in place for a moment, given key events that nobody pressed.
+    [Fact]
+    public void The_hook_takes_caps_lock_and_the_keys_with_it()
+    {
+        var inbox = new Inbox();
+        using (var hook = new CapsHook(inbox.Handle, _ => true))
+        {
+            const uint up = Win32.LLKHF_UP, sent = Win32.LLKHF_INJECTED;
+            bool Taken(uint key, uint flags, uint time)
+            {
+                var data = Marshal.AllocHGlobal(Marshal.SizeOf<Win32.KBDLLHOOKSTRUCT>());
+                Marshal.StructureToPtr(new Win32.KBDLLHOOKSTRUCT { vkCode = key, flags = flags, time = time }, data, false);
+                try { return hook.OnKey(0, 0, data) != 0; }
+                finally { Marshal.FreeHGlobal(data); }
+            }
+            Assert.False(Taken(0x83, 0, 0));
+            Assert.True(Taken(CapsKeys.CapsLock, 0, 10));
+            Assert.True(Taken(0x83, 0, 20));
+            Assert.True(hook.Holds(0x83));
+            Assert.True(Taken(0x83, 0, 60));
+            Assert.False(Taken(0x82, sent, 70));   // typed by a program, for example by us
+            Assert.True(Taken(0x83, up, 80));
+            Assert.True(Taken(CapsKeys.CapsLock, up, 90));
+            foreach (var (flags, time) in new[] { (0u, 1000u), (up, 1050u), (0u, 1150u), (up, 1200u) }) Assert.True(Taken(CapsKeys.CapsLock, flags, time));
+            Assert.False(Taken(CapsKeys.CapsLock, sent, 1210));   // the lock we then press ourselves
+        }
+        Application.DoEvents();
+        inbox.DestroyHandle();
+        Assert.Equal([(CapsHook.WM_CAPS_KEY, 0x83, 0), (CapsHook.WM_CAPS_KEY, 0x83, 1), (CapsHook.WM_CAPS_LOCK, 0, 0)], inbox.Got);
+    }
+
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
 }
