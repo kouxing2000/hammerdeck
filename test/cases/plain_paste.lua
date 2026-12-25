@@ -59,6 +59,77 @@ return {
         ok(fake.typedTexts[#fake.typedTexts] == "secret token",
             "type action types the trimmed clipboard as keystrokes")
 
+        fake.copyText("  synthetic secret  ", true)
+        keysBefore = #fake.keyEvents
+        local typedBefore = #fake.typedTexts
+        fake.pressHotkey("v")
+        ok(#fake.keyEvents == keysBefore and fake.pasteboardConcealed,
+            "stable concealed paste keeps the marker and waits")
+        ok(fake.fireTimers("after", 0.5) == 1 and #fake.keyEvents == keysBefore + 1,
+            "stable concealed paste sends one key after settling")
+        fake.pressHotkey("y")
+        ok(#fake.typedTexts == typedBefore + 1 and fake.typedTexts[#fake.typedTexts] == "synthetic secret",
+            "stable concealed Type sends the cleaned text")
+
+        local read = fake.adapter.pasteboardRead
+        local sent = {}
+        for _, nextApp in ipairs({ "test.editor", "test.other" }) do
+            for _, hotkey in ipairs({ "v", "y" }) do
+                fake.frontmostId, fake.focusedWid = "test.editor", 41
+                fake.copyText("  synthetic secret  ", true)
+                keysBefore, typedBefore = #fake.keyEvents, #fake.typedTexts
+                fake.adapter.pasteboardRead = function()
+                    fake.frontmostId, fake.focusedWid = nextApp, 42
+                    return read()
+                end
+                fake.pressHotkey(hotkey)
+                fake.adapter.pasteboardRead = read
+                ok(fake.focusedWid == 42 and fake.frontmostId == nextApp,
+                    "the concealed clipboard read changes focus")
+                fake.fireTimers("after", 0.5)
+                if #fake.keyEvents ~= keysBefore or #fake.typedTexts ~= typedBefore then
+                    sent[#sent + 1] = hotkey .. " to " .. nextApp
+                end
+            end
+        end
+        fake.frontmostId, fake.focusedWid = "test.editor", 42
+        fake.copyText("  secret token\n", false)
+        ok(#sent == 0, "a focus change during the concealed read must cancel input: "
+            .. table.concat(sent, ", "))
+
+        local trusted = fake.adapter.axTrusted
+        keysBefore, typedBefore = #fake.keyEvents, #fake.typedTexts
+        fake.copyText("  synthetic secret  ", true)
+        fake.adapter.axTrusted = function()
+            fake.focusedWid = 43
+            return true
+        end
+        fake.pressHotkey("y")
+        fake.adapter.axTrusted = function()
+            fake.copyText("replacement", true)
+            return true
+        end
+        fake.pressHotkey("v")
+        fake.adapter.axTrusted = trusted
+        fake.fireTimers("after", 0.5)
+        ok(fake.focusedWid == 43 and #fake.typedTexts == typedBefore,
+            "Type keeps the original window through the permission check")
+        ok(fake.pasteboard == "replacement" and #fake.keyEvents == keysBefore,
+            "paste never adopts a replacement during the permission check")
+
+        local write = fake.adapter.pasteboardWriteConcealed
+        fake.adapter.pasteboardWriteConcealed = function(text)
+            write(text)
+            local written = fake.pasteboardChange
+            fake.copyText("copy after write", false)
+            return written
+        end
+        fake.pressHotkey("v")
+        fake.adapter.pasteboardWriteConcealed = write
+        fake.fireTimers("after", 0.5)
+        ok(fake.pasteboard == "copy after write" and #fake.keyEvents == keysBefore,
+            "paste checks the version returned by the host even before the first sample")
+
         registry.setEnabled("plain_paste", false)
         ok(registry.liveHandleCount() == 0 and fake.liveHandles == 0, "clean after plain_paste test")
     end,

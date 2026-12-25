@@ -18,7 +18,10 @@ local registry = require("platform.registry")
 
 require("platform.i18n").configure({ locale = adapter.locale(), log = adapter.log })
 
-local WINDOWS_FEATURES = { "bing_daily", "break_reminder", "sleep_schedule", "usage_stats" }
+local WINDOWS_FEATURES = {
+    "bing_daily", "break_reminder", "insert_datetime", "password_generator", "plain_paste",
+    "sleep_schedule", "usage_stats",
+}
 
 -- Started without being asked for. The rest wait for their switch in the tray menu:
 -- each changes something the user sees, and sleep_schedule puts the PC to sleep.
@@ -29,6 +32,21 @@ local ON_FROM_THE_START = { "usage_stats" }
 local modules = {}
 for i, id in ipairs(WINDOWS_FEATURES) do modules[i] = "features." .. id end
 registry.loadCatalog(modules)
+
+-- The hand-edited settings file has no slider enforcing the declared password length.
+for _, feature in ipairs(registry.all()) do
+    if feature.id == "password_generator" then
+        for _, option in ipairs(feature.options) do
+            if option.key == "length" then
+                feature.start = function(ctx)
+                    local n = ctx.opt("length")
+                    assert(type(n) == "number" and math.tointeger(n) and n >= option.min and n <= option.max,
+                        "Password length must be a whole number from 8 to 128.")
+                end
+            end
+        end
+    end
+end
 
 -- An explicit stored choice always wins.
 for _, id in ipairs(ON_FROM_THE_START) do

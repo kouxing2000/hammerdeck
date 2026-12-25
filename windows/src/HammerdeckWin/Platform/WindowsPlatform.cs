@@ -11,6 +11,7 @@ internal sealed class WindowsPlatform : IPlatform
     private readonly ForegroundTracker _apps;
     private readonly ForegroundWatcher _foreground;
     private readonly SystemEventWindow _events;
+    private readonly WindowsKeyboard _keyboard;
 
     public event Action<AppInfo>? AppActivated;
     public event Action<string>? SystemEvent;
@@ -34,7 +35,15 @@ internal sealed class WindowsPlatform : IPlatform
         _foreground = new ForegroundWatcher(_apps.OnForeground);
         _events = new SystemEventWindow(e => SystemEvent?.Invoke(e), () => SessionEnding?.Invoke(),
             () => QuitRequested?.Invoke());
+        _keyboard = new WindowsKeyboard(log);
+        Clipboard = new WindowsClipboard(_events.Handle);
     }
+
+    public IKeyboard Keyboard => _keyboard;
+    /// <inheritdoc cref="WindowsKeyboard.CapsIsHyper"/>
+    public bool CapsIsHyper { get => _keyboard.CapsIsHyper; set => _keyboard.CapsIsHyper = value; }
+    public IClipboard Clipboard { get; }
+    public long FocusedWindow() => Win32.GetForegroundWindow().ToInt64();
 
     public string HomeDir { get; }
     public string DataDir { get; }
@@ -99,6 +108,7 @@ internal sealed class WindowsPlatform : IPlatform
     {
         _foreground.Dispose();
         _apps.Dispose();
+        _keyboard.Dispose();
         _events.Dispose();
     }
 

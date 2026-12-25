@@ -107,16 +107,19 @@ public class PanelTests
     [Fact]
     public void The_tray_menu_lists_the_features_with_their_switches() => OnUi(() =>
     {
-        FeatureRow bing = new("bing_daily", "Bing Daily Wallpaper", "Sets it.", false, null, []),
-            sleep = new("sleep_schedule", "Sleep Schedule", "Sleeps.", true, "bad time", []);
+        FeatureRow bing = new("bing_daily", "Bing Daily Wallpaper", "Sets it.", false, null, [], []),
+            sleep = new("sleep_schedule", "Sleep Schedule", "Sleeps.", true, "bad time", [], []),
+            paste = new("plain_paste", "Plain Paste", "Pastes.", true, null, [], [("Ctrl+Shift+V", "Paste"), ("Ctrl+Alt+Shift+Y", "Type")]);
         using var menu = new ToolStripMenuItem("Features");
         menu.DropDownItems.Add("-");
         var toggled = new List<string>();
-        for (int opened = 0; opened < 2; opened++) HostContext.ListFeatures(menu, [bing, sleep], f => toggled.Add(f.Id));
+        for (int opened = 0; opened < 2; opened++) HostContext.ListFeatures(menu, [bing, sleep, paste], f => toggled.Add(f.Id));
         var items = menu.DropDownItems.Cast<ToolStripMenuItem>().ToList();
-        Assert.Equal([false, true], items.Select(i => i.Checked));
+        Assert.Equal([false, true, true], items.Select(i => i.Checked));
         Assert.Equal("Bing Daily Wallpaper", items[0].Text);
         Assert.Contains("failed", items[1].Text);
+        Assert.Equal("Ctrl+Shift+V  Ctrl+Alt+Shift+Y", items[2].ShortcutKeyDisplayString);
+        Assert.Equal("Pastes.\nCtrl+Shift+V  Paste\nCtrl+Alt+Shift+Y  Type", items[2].ToolTipText);
         items[0].PerformClick();
         Assert.Equal(["bing_daily"], toggled);
         HostContext.ListFeatures(menu, [], _ => { });

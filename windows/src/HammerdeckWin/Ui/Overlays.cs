@@ -37,6 +37,14 @@ internal sealed class FormsPanelHost : IPanelHost
         return banner;
     }
 
+    public IDisposable ShowKeyHint(string title, string text)
+    {
+        var card = new ToastForm(UiScreen.InUse(), title, text);
+        card.PlaceInMiddle();
+        card.ShowOnTop();
+        return card;
+    }
+
     public IDisposable AskChoice(string title, IReadOnlyList<string> infos, IReadOnlyList<ChoiceItem> items, Action<int?> onDone)
     {
         var dialog = new ChoiceForm(UiScreen.InUse(), title, infos, items, onDone);

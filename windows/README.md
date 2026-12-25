@@ -10,9 +10,10 @@ app/features/*/lua  ->  registry / ctx  ->  adapter.lua  ->  native.*  ->  OS
         shared              shared            shared         per host
 ```
 
-Today the Windows host runs one feature, **usage_stats**: per-app focus time and
-sessions written to the same daily CSVs as on macOS (`~/.computer-usage/YYYY-MM/`),
-plus the desktop widget.
+The Windows host runs the features listed under [Features](#features). `usage_stats`
+(per-app focus time and sessions, written to the same daily CSVs as on macOS in
+`~/.computer-usage/YYYY-MM/`, plus the desktop widget) is on from the start; the others
+wait for their switch in the tray menu.
 
 ## Install
 
@@ -41,8 +42,8 @@ windows/src/HammerdeckWin/bin/Debug/net10.0-windows/Hammerdeck.exe
 
 The exe finds `app/` by walking up from its own folder, so run it from a checkout,
 or pass `--app <dir>` / set `HAMMERDECK_APP_DIR`. It lives in the tray: switch features
-on and off, show/hide the widget, open the usage folder or the logs, Start at login,
-Reload, Quit.
+on and off, show/hide the widget, open the usage folder or the logs, use Caps Lock as a
+modifier, Start at login, Reload, Quit.
 
 **Start at login** writes a per-user `Run` registry entry for the exe you are
 running; `Hammerdeck.exe --start-at-login on|off` does the same without the tray.
@@ -73,6 +74,9 @@ Run it from the repo root.
 | `break_reminder` | off | `workMin` (25), `idleThresholdMin` (5), `dialogIdleDismissMin` (2) |
 | `sleep_schedule` | off | `sleepAt` ("00:30"), `snoozeMin` (15), `hardCapAt` ("01:00"), `weekendShiftMin` (60), `warn1Min` (10), `warn2Min` (5) |
 | `bing_daily` | off | `applyTo` ("all" or "primary") |
+| `password_generator` | off | `length` (20), `lowercase`, `uppercase`, `digits`, `symbols`, `avoidAmbiguous` (all true) |
+| `insert_datetime` | off | `format` ("%m/%d/%Y %I:%M:%S %p", or "custom"), `customFormat` (a strftime pattern) |
+| `plain_paste` | off | `mode` ("plainText" or "newlinesToCommas") |
 
 Switch them under **Features** in the tray menu. Options go into
 `%APPDATA%\Hammerdeck\settings.json`; click Reload afterwards:
@@ -86,6 +90,56 @@ and Saturday nights. `bing_daily` replaces the desktop picture, and Windows then
 Windows Spotlight off as the background. Switching `bing_daily` off brings neither back:
 choose them again in Settings > Personalization > Background.
 
+### Shortcuts
+
+| Shortcut | Action | Trigger key in `settings.json` |
+|---|---|---|
+| Ctrl+Alt+Shift+P | copy a new password | `hammerdeck.trigger.password_generator.main` |
+| Ctrl+Alt+Shift+D | type the date and time | `hammerdeck.trigger.insert_datetime.main` |
+| Ctrl+Shift+V | paste as plain text | `hammerdeck.trigger.plain_paste.main` |
+| Ctrl+Alt+Shift+Y | type the clipboard text as keystrokes | `hammerdeck.trigger.plain_paste.type` |
+
+The shared Lua names Mac modifiers. `cmd` is Ctrl here, as in ⌘V and Ctrl+V; together with
+`ctrl` it is Shift, so ⌃⌥⌘ is Ctrl+Alt+Shift. `alt` and `shift` stay what they are. The Win
+key is not used: input methods act on Ctrl+Win alone (WeChat Input does). To use other keys,
+set the trigger and click Reload:
+
+```json
+{
+  "hammerdeck.trigger.plain_paste.main": "hotkey|cmd,alt|v",
+  "hammerdeck.trigger.insert_datetime.main": "chord|cmd,shift|a|d"
+}
+```
+
+That is Ctrl+Alt+V, and Ctrl+Shift+A followed by D.
+
+- A shortcut works in every program, so it hides what that program does with the same keys:
+  Ctrl+Shift+V no longer opens the Markdown preview in VS Code.
+- When another program has already registered the combination, the feature does not start and
+  says which shortcut it was, in a notification and in the tray menu. Pick another one, or
+  quit that program and click Reload.
+- Text is typed once the shortcut's modifier keys are up, into the window that was in front
+  when the action asked for it. If they stay down for a few seconds, nothing is typed and a
+  message says so. A long text goes in parts, and typing stops when you switch windows.
+- Ctrl+V cannot be the shortcut of `plain_paste`, which has to press Ctrl+V itself. It then
+  cleans the clipboard, but shows a message instead of pasting.
+- When another program keeps the clipboard busy, or the one that was copied from does not
+  respond, the action stops with a message.
+- Windows does not let a normal program type into one that runs as administrator. There the
+  shortcut shows a message instead. `plain_paste` has cleaned the clipboard by then, so
+  Ctrl+V by hand pastes the plain text.
+- A generated password is marked so that the clipboard history (Win+V), the cloud clipboard
+  and clipboard tools leave it out. `plain_paste` keeps that mark when it cleans such text.
+
+### Caps Lock as Ctrl+Alt+Shift
+
+Off at first; switch it on in the tray menu (`hammerdeck.capsHyper` in `settings.json`). Hold
+Caps Lock and press P, and it is Ctrl+Alt+Shift+P: for the shortcuts above and for those of
+any other program. Two quick taps are the normal Caps Lock, one tap does nothing.
+
+A program that runs as administrator keeps its keys to itself. While one is in front, Caps
+Lock is the normal one; Ctrl+Alt+Shift+P itself still works there.
+
 ## Layout
 
 | macOS | Windows | Role |
@@ -93,13 +147,16 @@ choose them again in Settings > Personalization > Background.
 | `app/hammerdeck.lua` | `windows/lua/boot.lua` | entry script; Windows loads only `WINDOWS_FEATURES` |
 | `LuaState.swift` | `src/HammerdeckWin/Bridge/LuaHost.cs` | Lua state, marshaling, callbacks |
 | `Native.swift` + `Native+*.swift` | `Bridge/Native.cs` + `Native.*.cs` | the `native` table, one file per domain |
+| `CapsHyperTap.swift` | `Platform/CapsKeys.cs` (the rules), `Platform/CapsHook.cs` (`WH_KEYBOARD_LL`) | Caps Lock as a modifier |
 | `UsageWidgetPanel.swift` | `Ui/UsageWidgetForm.cs` | desktop widget, drawn from `snapshot()` data |
 | defaults domain `Hammerdeck` | `%APPDATA%\Hammerdeck\settings.json` | settings (same `hammerdeck.*` keys) |
 | `~/Library/Application Support/Hammerdeck/logs` | `%APPDATA%\Hammerdeck\logs` | daily log |
 
 OS access sits behind the interfaces in `Platform/Abstractions.cs`. The tests swap
-in fakes there and drive the real `usage_stats` Lua through the real bridge
-(`tests/HammerdeckWin.Tests/UsageStatsTests.cs`).
+in fakes there and drive the real feature Lua through the real bridge
+(`UsageStatsTests.cs`, `BackgroundFeatureTests.cs` and `TextFeatureTests.cs` in
+`tests/HammerdeckWin.Tests/`). `RealInputTests.cs` uses the real clipboard and shortcuts: a
+clipboard of its own, not yours, and a combination nobody uses, for an instant.
 
 ### How the natives map to Windows
 
@@ -114,6 +171,13 @@ in fakes there and drive the real `usage_stats` Lua through the real bridge
 | `lock_screen`, `system_sleep` | `LockWorkStation`, `SetSuspendState` |
 | `start_screensaver` | the chosen screensaver, or the blank one when none is chosen |
 | `set_wallpaper` | `IDesktopWallpaper` |
+| `bind_hotkey` | `RegisterHotKey`; the release is watched for with `GetAsyncKeyState` |
+| `bind_chord` | the first step is a `RegisterHotKey`; the next keys are registered only until one is pressed, Esc, or about 2 s (`Bridge/Chords.cs`) |
+| `valid_modifiers`, and key names in text on screen | `Platform/KeyNames.cs`: the one place that turns Mac keys and glyphs (⇧⌘V) into Windows ones |
+| `key_stroke`, `type_text` | `SendInput`; text goes as Unicode characters, so the keyboard layout does not matter |
+| `pasteboard_read`, `pasteboard_write`, `pasteboard_write_concealed`, `pasteboard_info` | the clipboard, text only. The change count is `GetClipboardSequenceNumber`, "concealed" the formats password managers set (`Platform/WindowsClipboard.cs`) |
+| `focused_window_wid` | the handle from `GetForegroundWindow()` |
+| `random_int` | `RandomNumberGenerator`, without modulo bias |
 | `http_get`, `download_file` | `HttpClient` (`Platform/WebHttp.cs`) |
 | `cache_dir` | `%LOCALAPPDATA%\Hammerdeck\cache`; files over 30 days old go at the next start |
 | `ax_trusted` | always true: Windows has no such permission |
@@ -146,6 +210,10 @@ Every other app uses its exe's FileDescription. See `Platform/AppIdentity.cs`.
 - **Settings UI.** None yet: the tray switches features on and off, and options are
   edited in `settings.json` (then Reload). A file that cannot be parsed is not used; it
   is kept as `settings.json.bad`.
+- **The card of shortcuts.** On macOS it appears while Caps Lock is held; here nothing does.
+- **Shortcuts that hide one another.** `bind_hotkey` refuses `shadow`, which the keyboard modes
+  of the window features need. The three keypad keys a PC does not have on their own
+  (`keypadenter`, `keypadequals`, `keypadclear`) are unknown keys here.
 - **Sleep without S3.** `system_sleep` is tested on a PC with S3 sleep only, not on one
   with Modern Standby. If Windows refuses, the log says so and the PC stays on.
 - **VS Code profiles.** With a named profile the default title is `file - Project -

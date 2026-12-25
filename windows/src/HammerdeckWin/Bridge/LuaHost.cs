@@ -237,15 +237,18 @@ public sealed class LuaHost : IDisposable
         {
             var l = KeraLua.Lua.FromIntPtr(state);
             object? result;
+            object?[] values = [];
             try
             {
                 int n = l.GetTop();
-                var values = new object?[n];
+                values = new object?[n];
                 for (int i = 0; i < n; i++) values[i] = ToValue(l, i + 1, 0, refFunctions: true);
                 result = impl(new NativeArgs(name, values));
             }
             catch (Exception ex)
             {
+                // Nothing will call them: a native that fails has started nothing.
+                foreach (var cb in values.OfType<LuaCallback>()) cb.Dispose();
                 l.SetTop(0);
                 l.PushBoolean(false);
                 l.PushString($"native.{name}: {ex.Message}");

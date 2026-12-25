@@ -33,9 +33,9 @@ public class UsageStatsTests
     {
         var rt = new HostRuntime(_platform, _scheduler, _settings, _log, _widgets, _panels, _http);
         rt.Lua.Eval("""
-            local real = os.time
+            local real, start = os.time, os.time()
             __clock = 0
-            os.time = function(t) if t then return real(t) end return real() + __clock end
+            os.time = function(t) if t then return real(t) end return start + __clock end
             """);
         Assert.True(rt.Boot(Repo.BootFile, Repo.AppDir), Logged());
         _scheduler.Drain();
@@ -60,7 +60,7 @@ public class UsageStatsTests
         {
             Assert.Equal(true, _settings.Get("hammerdeck.enabled.usage_stats"));
             Assert.Equal(3, _scheduler.TimerCount);   // flush, context poll, widget refresh
-            Assert.Contains(_log.Lines, l => l.Contains("[hammerdeck-win] started; features=4"));
+            Assert.Contains(_log.Lines, l => l.Contains("[hammerdeck-win] started; features=7"));
             // Everything the boot path and usage_stats reach is implemented here.
             Assert.DoesNotContain(_log.Lines, l => l.Contains("is not implemented by the Windows host"));
         }

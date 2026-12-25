@@ -742,12 +742,12 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
 
     -- clipboard ----------------------------------------------------------------
     function ctx.pasteboardRead()      return adapter.pasteboardRead() end
-    function ctx.pasteboardWrite(text) adapter.pasteboardWrite(text) end
+    function ctx.pasteboardWrite(text) return adapter.pasteboardWrite(text) end
     -- For anything the feature GENERATED as a secret. A plain pasteboardWrite
     -- leaves it an ordinary clip, and Clipboard History then writes it to disk
     -- in plaintext -- the exclusion it applies to password managers only fires
     -- on the marker this sets.
-    function ctx.pasteboardWriteConcealed(text) adapter.pasteboardWriteConcealed(text) end
+    function ctx.pasteboardWriteConcealed(text) return adapter.pasteboardWriteConcealed(text) end
     function ctx.pasteboardInfo()      return adapter.pasteboardInfo() end
     -- Check the generation on both sides of a possibly lazy pasteboard read.
     -- Pollers and selection capture skip unchanged or marked text without reading it.
@@ -879,14 +879,18 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
             and target.app == current.app and target.wid == current.wid
     end
 
-    function ctx.keyStroke(mods, key)
-        if not inputAllowed() then return false end
-        adapter.keyStroke(mods, key)
+    local function canSend(target)
+        if target then return ctx.canPaste(target) end
+        return inputAllowed()
+    end
+    function ctx.keyStroke(mods, key, target)
+        if not canSend(target) then return false end
+        adapter.keyStroke(mods, key, target)
         return true
     end
-    function ctx.typeText(text)
-        if not inputAllowed() then return false end
-        adapter.typeText(text)
+    function ctx.typeText(text, target)
+        if not canSend(target) then return false end
+        adapter.typeText(text, target)
         return true
     end
     function ctx.openURL(url)         return adapter.openURL(url) end

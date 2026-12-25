@@ -28,6 +28,11 @@ public interface IPlatform : IDisposable
     /// <param name="primaryOnly">Only the main display; else every display.</param>
     bool SetWallpaper(string path, bool primaryOnly);
 
+    IKeyboard Keyboard { get; }
+    IClipboard Clipboard { get; }
+    /// <summary>The window that has the keyboard; 0 when there is none.</summary>
+    long FocusedWindow();
+
     /// <summary>The frontmost APP changed (not merely the window). Raised on the UI thread.</summary>
     event Action<AppInfo>? AppActivated;
 
@@ -36,6 +41,44 @@ public interface IPlatform : IDisposable
 
     /// <summary>Windows is logging off or shutting down: flush now.</summary>
     event Action? SessionEnding;
+}
+
+public interface IKeyboard
+{
+    /// <summary>A shortcut that works in every app until it is disposed. It fires once however
+    /// long it is held. UI thread.</summary>
+    /// <exception cref="InvalidOperationException">Windows refused it; the message says why.</exception>
+    IDisposable Register(Modifiers modifiers, int key, Action pressed);
+
+    /// <summary>Register() holds this combination, so pressing it would come back to us.</summary>
+    bool IsOurs(Modifiers modifiers, int key);
+
+    /// <summary>The modifiers that are down right now.</summary>
+    Modifiers Held();
+    bool IsDown(int key);
+
+    /// <summary>False when that window belongs to an app with more rights than ours ("Run as
+    /// administrator"): Windows then drops the keys sent to it, without an error.</summary>
+    bool CanReach(long window);
+    /// <summary>Press a key once in the app in front. A modifier that is already down stays down.</summary>
+    void Press(Modifiers modifiers, int key);
+    /// <summary>Type a text into the app in front, whatever the keyboard layout. Windows takes only
+    /// some thousand characters at a time and does not say when it drops the rest.</summary>
+    void Type(string text);
+}
+
+/// <summary>All of these but Version raise, with a message that says why, when another program keeps
+/// the clipboard for longer than a moment.</summary>
+public interface IClipboard
+{
+    /// <summary>Another number for every change of the contents, and only then.</summary>
+    long Version { get; }
+    /// <summary>The program that wrote it asked for it not to be recorded.</summary>
+    bool Secret { get; }
+    string? ReadText();
+    /// <param name="secret">Keep it out of the clipboard history and the cloud clipboard.</param>
+    /// <returns>The generation of this write, or -1 if another app has already taken over.</returns>
+    long WriteText(string text, bool secret);
 }
 
 public interface IScheduler
@@ -74,6 +117,8 @@ public interface IPanelHost
     /// <summary>One short line in the middle of the screen, for a moment.</summary>
     void Alert(string text);
     IBanner ShowBanner(string text);
+    /// <summary>The keys that can follow the one just pressed; stays until it is disposed.</summary>
+    IDisposable ShowKeyHint(string title, string text);
     /// <summary>
     /// A dialog with one button per item. <paramref name="onDone"/> gets the index of the
     /// chosen item, or null when it was closed without a choice, once. Disposing the
