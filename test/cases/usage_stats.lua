@@ -229,13 +229,21 @@ return {
         ok(fake.liveUsageWidget().screen == 2, "screen option moves the widget immediately")
         fake.settings["hammerdeck.opt.usage_stats.screen"] = nil
 
-        -- retention: month dirs older than keepMonths are swept (once per day)
+        -- A shared month can contain both kinds of usage CSV and unrelated files.
         local oldMonth = os.date("%Y-%m", fake.now() - 100 * 86400)   -- >3 months back
         local oldFile = "/fake/data/usage/" .. oldMonth .. "/" .. oldMonth .. "-15-apps.csv"
         fake.files[oldFile] = "app,context,seconds\nOldApp,,999\n"
+        local prefix = "/fake/data/usage/" .. oldMonth .. "/"
+        local sessions = prefix .. oldMonth .. "-15.csv"
+        local other = prefix .. oldMonth .. "-16.csv"
+        fake.files[sessions] = "wake_time,sleep_time,duration_min\n09:00:00,10:00:00,60\n"
+        fake.files[other] = "account,amount\nOther,100\n"
+        fake.files[prefix .. "letter.txt"] = "keep"
         fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = 2
         fake.fireTimers("every", 600)   -- flush cadence runs the daily sweep
-        ok(fake.files[oldFile] == nil, "retention sweep deletes months past the keep window")
+        ok(not fake.files[oldFile] and not fake.files[sessions], "both expired usage CSV types are swept")
+        ok(fake.files[other] and fake.files[prefix .. "letter.txt"] == "keep",
+            "same-name CSV with another header and unrelated documents survive")
         ok(fake.files[appsCsv] ~= nil, "the current month survives the sweep")
         fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = nil
 
@@ -312,7 +320,56 @@ return {
             fake.settings["hammerdeck.opt.usage_stats.trackSafariSite"] = nil
         end
 
+        -- A write that fails is retried, not dropped: on Windows a CSV open in Excel
+        -- refuses every write until it is closed. Locked across a lock AND a midnight,
+        -- so both the session row and the finished day's app times are at stake.
+        do
+            local function paths(t0)
+                local d = os.date("%Y-%m-%d", t0) --[[@as string]]
+                local stem = "/fake/data/usage/" .. d:sub(1, 7) .. "/" .. d
+                return stem .. "-apps.csv", stem .. ".csv"
+            end
+            fake.clockOffset = fake.clockOffset + 86400          -- a fresh day
+            local apps3, sess3 = paths(fake.now())
+            fake.systemEvent("screenLock")
+            fake.systemEvent("screenUnlock")
+            fake.activateApp("Notes")
+            fake.clockOffset = fake.clockOffset + 60
+            fake.fireTimers("every", 600)
+            local before = fake.files[apps3]
+            ok(before:match("\nNotes,,60\n") ~= nil, "the day starts out writable")
+            local sessBefore = fake.files[sess3]
+
+            fake.lockedFiles[apps3], fake.lockedFiles[sess3] = true, true
+            fake.clockOffset = fake.clockOffset + 120
+            fake.systemEvent("screenLock")
+            ok(fake.files[sess3] == sessBefore and fake.files[apps3] == before,
+                "nothing is written while the files are locked")
+            fake.clockOffset = fake.clockOffset + 86400          -- midnight passes, still locked
+            fake.systemEvent("screenUnlock")
+            fake.clockOffset = fake.clockOffset + 60
+            fake.fireTimers("every", 600)
+            local apps4 = paths(fake.now())
+            ok(fake.files[apps4]:match("\nNotes,,60\n") ~= nil,
+                "the new day is recorded on its own, without the unsaved day's time")
+
+            fake.lockedFiles = {}
+            fake.fireTimers("every", 600)
+            ok(fake.files[apps3]:match("\nNotes,,180\n") ~= nil,
+                "the locked day's app times are written once the file is free")
+            local _, rows = (fake.files[sess3] or ""):gsub(",3\n", "")
+            ok(rows == 1, "and so is its session, once (180s -> 3 min)")
+            local settled = fake.files[sess3]
+            fake.fireTimers("every", 600)
+            ok(fake.files[sess3] == settled, "a saved session is not appended again")
+        end
+
+        fake.files[oldFile] = "app,context,seconds\nOldApp,,999\n"
+        fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = 2
         registry.setEnabled("usage_stats", false)
+        ok(not fake.files[oldFile] and fake.files[other] and fake.files[prefix .. "letter.txt"] == "keep",
+            "stop-time flush also preserves unrelated data while expiring the matching file")
+        fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = nil
         fake.settings["hammerdeck.opt.usage_stats.dir"] = nil
         ok(registry.liveHandleCount() == 0 and fake.liveHandles == 0, "usage_stats live service leaks nothing")
 
@@ -376,6 +433,39 @@ return {
             local e = report.range("2025-01-01", "2025-01-03")
             ok(e.total == 0 and e.activeDays == 0 and #e.apps == 0 and e.busiestApp == nil,
                 "empty history -> zeroed report, no apps")
+        end
+
+        -- ===== portable formats (the Windows host, windows/) =====
+        -- Pure store functions, so no fake state is touched.
+        do
+            local store = require("features.usage_stats.store")
+            ok(store.resolveDir("~/.computer-usage", "C:/Users/me") == "C:/Users/me/.computer-usage",
+                "a Windows home is absolute: ~ expands once, not home twice")
+            ok(store.resolveDir("D:/data/usage", "C:/Users/me") == "D:/data/usage",
+                "a drive-letter dir is kept as-is")
+            ok(store.resolveDir([[D:\data\usage]], "C:/Users/me") == [[D:\data\usage]],
+                "a backslash drive path is absolute too")
+            ok(store.resolveDir([[\\nas\usage]], "C:/Users/me") == [[\\nas\usage]],
+                "a network share is absolute, not a folder under home")
+            ok(store.resolveDir("usage", "/Users/me") == "/Users/me/usage",
+                "a bare relative dir is still anchored under home")
+
+            ok(store.projectFromTitle("main.swift — hammerdeck [SSH: devbox]") == "hammerdeck",
+                "macOS editor title: project after the em dash, remote tag stripped")
+            ok(store.projectFromTitle("init.lua - hammerdeck - Visual Studio Code") == "hammerdeck",
+                "Windows VS Code title: the segment before the app name")
+            ok(store.projectFromTitle("● a.lua - my - proj - Cursor") == "proj",
+                "Windows title with dashes in the file part: last segment wins")
+            ok(store.projectFromTitle("hammerdeck - Visual Studio Code") == "hammerdeck",
+                "Windows title with a folder and no editor")
+            ok(store.projectFromTitle("x.lua - box [SSH: devbox] - Visual Studio Code") == "box",
+                "Windows remote title: remote tag stripped")
+            ok(store.projectFromTitle("init.lua - hammerdeck - Visual Studio Code [Administrator]") == "hammerdeck",
+                "elevated Windows editor: the tag after the app name is ignored")
+            ok(store.projectFromTitle("notes — draft.md - hammerdeck - Visual Studio Code") == "hammerdeck",
+                "Windows title with an em dash in the file name: still the segment before the app name")
+            ok(store.projectFromTitle("Untitled-1") == nil and store.projectFromTitle(nil) == nil,
+                "a title in neither shape -> nil")
         end
     end,
 }

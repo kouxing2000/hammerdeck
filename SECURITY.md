@@ -25,11 +25,11 @@ reason). Being blunt about the surface is more useful than a short list:
 
 | Surface | Why it's needed | When it's asked for |
 |---|---|---|
-| **Accessibility** | reading and moving other apps' windows (AXUIElement); synthesizing keystrokes (paste-as-plain-text, insert date/time, paste from clipboard history, and locking the screen -- which posts the system ctrl-cmd-Q shortcut); and the Caps->Hyper remap, which is an event tap that REWRITES keys | on first use of a feature that needs it |
+| **Accessibility** | reading and moving other apps' windows (AXUIElement); synthesizing keystrokes (paste-as-plain-text, insert date/time, paste from clipboard history, and locking the screen -- which posts the system ctrl-cmd-Q shortcut); and the Caps->Hyper remap: an event tap that REWRITES keys, plus a `hidutil` key mapping (Caps -> F18) for your login session. Turning it on replaces any other `hidutil` remap you have; turning it off clears the mapping only if this copy set it, and a mapping left by a crashed copy lasts until a reboot or until the feature is turned on and off again | on first use of a feature that needs it |
 | **Automation (per browser)** | listing Chrome/Safari tabs for the tab and site switchers | lazily, the first time a switcher runs |
 | **Automation (System Events)** | the rules engine's dark/light appearance effect -- System Events is the only public way to change the system appearance | the first time a rule fires it |
 | **Login Keychain** | storing a feature's API key (today: OpenAI) | only if you enter one |
-| **Subprocesses** | two different things. The seam spawns a small set of **fixed, named** commands with arguments it builds itself -- sleeping the machine, starting the screensaver, speaking text, running a Shortcut, scripting a browser. Some sit behind a capability; some are reachable only from the rules engine and have no capability of their own. Separately, the `exec` capability runs an **arbitrary** command line, and that one is for user extensions only (`grep -rn 'runCommand(\|runProcessCore(\|runJXA(' app/platform/swift/` enumerates the fixed set -- a list written out here would go stale) | the fixed ones with whatever invokes them; `exec` never for a built-in feature |
+| **Subprocesses** | two different things. The seam spawns a small set of **fixed, named** commands with arguments it builds itself -- sleeping the machine, starting the screensaver, speaking text, running a Shortcut, scripting a browser. Some sit behind a capability; some are reachable only from the rules engine and have no capability of their own. Separately, the `exec` capability runs an **arbitrary** command line, and that one is for user extensions only (the fixed set is every command built through `runCommand`, `runProcessCore` or `runJXA`, plus the few spawns that skip that core -- among them `hidutil` for Caps->Hyper and the relaunch after a language change. `testEverySeamSubprocessSiteIsClassified` in `Tests/HammerdeckTests/IntegrationTests.swift` holds that roster, and a spawn missing from it fails the test suite; a list written out here would go stale) | the fixed ones with whatever invokes them; `exec` never for a built-in feature |
 
 Two-step chords are deliberately absent from that list: the prefix and each
 follow key are ordinary Carbon hotkeys, so a chord needs no permission at all.
@@ -67,8 +67,8 @@ and make its verdicts meaningless.
 
 ## Network
 
-Hammerdeck has no telemetry, no analytics, no crash reporting, and no account.
-Nothing *about you* is ever transmitted -- but two of the four requests below do
+Hammerdeck has no account and no automatic crash reporting, and it sends usage statistics
+only if you opt in (below). Unless you do, nothing *about you* is transmitted -- but two of the four requests below do
 run unprompted on a timer, so "nothing happens on a schedule" would be wrong: the
 update check polls the feed, and Bing Daily Wallpaper fetches on the schedule you
 set it. It makes exactly **four** kinds of outbound request, all of them
@@ -83,11 +83,31 @@ consequences of something you turned on or did:
    is over the archive's bytes rather than over where they came from -- so a
    download host that served the wrong file cannot install anything, and neither
    can a feed that cannot produce a valid signature.
+
+   **Feature statistics, opt-in.** Off until you say yes -- the app asks once,
+   on a launch after the first, and the switch is in Settings > General. When on,
+   the same feed request carries up to five query fields (`FeatureStats.swift`): a
+   random install ID you can reset (`hd_id`), the macOS version (`hd_os`), the
+   built-in features switched on (`hd_on`), and how often you fired each on the
+   newest complete day, as a range (`hd_day`, `hd_use`; absent until such a day
+   exists). Only fires you make
+   count -- a shortcut, a chord, the menu bar, the command palette, a click in
+   the Caps-Hyper legend, a rule you fire with its own shortcut; schedules,
+   system events, automatic rules and agent runs do not. User extensions are left
+   out of both lists, since their ids are folder names you chose. The fields land
+   in the site's request log beside the IP address every request carries, so
+   resetting the ID does not make a copy unlinkable while that 30-day log holds
+   it. Turning sharing off forgets the ID and the counts. Every feed request
+   carries the fields, "Check for Updates" included, and `hd_use` repeats the
+   newest day with use until a newer one exists. No new endpoint is involved.
 2. **Bing Daily Wallpaper** (feature, off by default) -- fetches the picture of
    the day from `bing.com`. It is the entire point of the feature.
 3. **Text Actions -> AI entries** (feature, off by default, and the AI half stays
-   hidden until you enter and validate a key) -- posts the text you selected to
-   `api.openai.com` with your own key, which is stored in the login Keychain.
+   hidden until you enter and validate a key) -- posts the text you selected,
+   with the action's prompt (editable in Settings) and what you type for it (a
+   target language, an instruction, or a follow-up question in its chat window,
+   which resends the conversation so far), to `api.openai.com` with your own
+   key, which is stored in the login Keychain.
    This is the only feature that sends your content anywhere, it only fires on
    an action you invoke, and it does nothing without a key you supplied.
 4. **Favicons** -- Tab Switcher and Quick Sites show a site's icon. They first ask

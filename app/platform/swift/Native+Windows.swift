@@ -28,6 +28,15 @@ func axStableWindowID(_ element: AXUIElement) -> CGWindowID {
     return wid
 }
 
+/// The running application that owns `pid`. `NSRunningApplication(processIdentifier:)`
+/// alone is not enough: it can answer nil for EVERY app at once, for one call, while
+/// `NSWorkspace.shared.runningApplications` still lists them all (measured in a VM:
+/// 7 of 219 window listings), so a caller that gives up on nil loses real apps.
+func runningApplication(pid: pid_t) -> NSRunningApplication? {
+    NSRunningApplication(processIdentifier: pid)
+        ?? NSWorkspace.shared.runningApplications.first { $0.processIdentifier == pid }
+}
+
 extension Native {
     // MARK: - AX messaging timeout
 
@@ -166,7 +175,7 @@ extension Native {
 
     // MARK: - Windows / apps (AXUIElement)
 
-    // list_windows() -> Lua window handles, MRU-first. The Lua side never sees
+    // list_windows() -> Lua window handles, front to back. The Lua side never sees
     // an AXUIElement: each call refreshes `axWindowCache` (id -> {element, wid},
     // stored on the class -- see Native.swift) and focus_window(id) resolves from
     // it. A window KEEPS its id across listings (keyed by the stable CGWindowID),
@@ -177,9 +186,11 @@ extension Native {
     /// Real window enumeration: AXUIElement per app for titles + elements
     /// (Accessibility permission only -- no Screen Recording, which CGWindowList
     /// window NAMES would require), z-ordered via CGWindowList bounds matching
-    /// (front-to-back ~= focus recency, the same ordering hs.window.orderedWindows
-    /// gives the donor). Returns {} when the permission is missing -- features
-    /// check ax_trusted/ax_prompt to onboard.
+    /// (front to back, the ordering hs.window.orderedWindows gives the donor).
+    /// That is STACKING order, not focus recency: activating an app lifts all of
+    /// its windows at once, so they come out clumped by app. A caller that needs
+    /// recency keeps its own history (window_switcher does). Returns {} when the
+    /// permission is missing -- features check ax_trusted/ax_prompt to onboard.
     func listWindows(_ L: OpaquePointer?) -> Int32 {
         // Rebuilt by every listing (including the untrusted early-out), so
         // windows_dropped_apps() always describes the listing just returned.
@@ -210,7 +221,8 @@ extension Native {
         // Z-ordered (front to back) on-screen normal-layer windows.
         let cgList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                  kCGNullWindowID) as? [[String: Any]]) ?? []
-        struct CGRow { let pid: pid_t; let wid: CGWindowID; let bounds: CGRect; let z: Int }
+        struct CGRow { let pid: pid_t; let wid: CGWindowID; let bounds: CGRect; let z: Int
+                       let owner: String }
         var cgRows: [CGRow] = []
         for w in cgList {
             guard (w[kCGWindowLayer as String] as? Int) == 0,
@@ -219,11 +231,12 @@ extension Native {
                   let bDict = w[kCGWindowBounds as String] as? [String: Any],
                   let bounds = CGRect(dictionaryRepresentation: bDict as CFDictionary)
             else { continue }
-            cgRows.append(CGRow(pid: pid_t(pid), wid: wid, bounds: bounds, z: cgRows.count))
+            cgRows.append(CGRow(pid: pid_t(pid), wid: wid, bounds: bounds, z: cgRows.count,
+                                owner: (w[kCGWindowOwnerName as String] as? String) ?? "?"))
         }
 
         struct Row {
-            let z: Int; let id: Int; let wid: CGWindowID; let app: String
+            let z: Int; let id: Int; let wid: CGWindowID; let pid: pid_t; let app: String
             let title: String; let bundleID: String; let screenName: String?
             let iconToken: String; let frame: CGRect; let tabCount: Int?
             let minimized: Bool; let fullscreen: Bool
@@ -234,11 +247,25 @@ extension Native {
         let namedScreens: [(rect: CGRect, name: String)] = screens.count > 1
             ? screens.map { (axRect($0.frame), $0.localizedName) } : []
         var seenPids = Set<pid_t>()
+        // One read per listing, looked up per pid below.
+        let appsByPid = Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) },
+                                   uniquingKeysWith: { first, _ in first })
         for pid in cgRows.map(\.pid) where !seenPids.contains(pid) {
             seenPids.insert(pid)
-            guard let runApp = NSRunningApplication(processIdentifier: pid) else { continue }
-            let appName = runApp.localizedName ?? "?"
-            let bundleID = runApp.bundleIdentifier ?? ""
+            // Identity from the listing's own snapshot of NSWorkspace, never a bare
+            // NSRunningApplication(processIdentifier:) -- see runningApplication(pid:).
+            // An app with no record still has its windows listed: AX needs only the
+            // pid, and skipping the app would empty the listing whenever the lookup
+            // fails.
+            let runApp = appsByPid[pid] ?? NSRunningApplication(processIdentifier: pid)
+            let appName = runApp?.localizedName
+                ?? cgRows.first { $0.pid == pid }?.owner ?? "?"
+            let bundleID = runApp?.bundleIdentifier ?? ""
+            if runApp == nil {
+                seamLogThrottled("appmeta:\(appName)",
+                                 "list_windows: no running-app record for pid \(pid) ('\(appName)') "
+                                 + "-- its windows are listed without a bundle id")
+            }
 
             var winsRef: CFTypeRef?
             let winsErr = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
@@ -328,7 +355,7 @@ extension Native {
                 // AXTabGroup never yields a misleading badge); nil otherwise.
                 let tabCount = Self.browserBundleIDs.contains(bundleID)
                     ? browserTabCount(win) : nil
-                rows.append(Row(z: z, id: id, wid: wid, app: appName,
+                rows.append(Row(z: z, id: id, wid: wid, pid: pid, app: appName,
                                 title: title.isEmpty ? appName : title,
                                 bundleID: bundleID, screenName: screenName,
                                 iconToken: iconToken, frame: frame, tabCount: tabCount,
@@ -349,6 +376,9 @@ extension Native {
             // The OS-stable CGWindowID (0 = unresolved): survives retitles, so
             // callers key long-lived identity on it (Window Deck's members).
             lua_pushinteger(L, lua_Integer(r.wid)); lua_setfield(L, -2, "wid")
+            // The owning process: a wid names the same window only within one
+            // WindowServer session, and a kept wid is trusted only alongside it.
+            lua_pushinteger(L, lua_Integer(r.pid)); lua_setfield(L, -2, "pid")
             lua_pushstring(L, r.title);            lua_setfield(L, -2, "title")
             lua_pushstring(L, r.app);              lua_setfield(L, -2, "appName")
             lua_pushstring(L, r.bundleID);         lua_setfield(L, -2, "bundleID")
@@ -512,9 +542,29 @@ extension Native {
         lua_pushnumber(L, r.height); lua_setfield(L, -2, "h")
     }
 
-    // focused_window_frame() -> nil | { x,y,w,h, fullscreen, screenIndex,
-    // screen = {x,y,w,h} } -- screen is the window's screen's VISIBLE frame
-    // (menubar/dock excluded, hs screen:frame() parity).
+    /// Whether the window server has not yet caught up with the window's AX frame:
+    /// the window is missing from the window list, or listed at other bounds. That
+    /// is the fullscreen exit in flight. AXFullScreen reads false the instant it is
+    /// written, while the animation runs about 0.65s more (measured, TextEdit), and
+    /// a frame written inside it strands the window: it lands on the target display
+    /// still assigned to the old display's Space, so neither display draws it. An
+    /// unresolved wid answers false, so no caller waits on a window it cannot see.
+    private func windowServerLags(_ win: AXUIElement, behind frame: CGRect) -> Bool {
+        let wid = axStableWindowID(win)
+        guard wid != 0 else { return false }
+        guard let row = (CGWindowListCopyWindowInfo([.optionIncludingWindow], wid)
+                            as? [[String: Any]])?.first,
+              let bDict = row[kCGWindowBounds as String] as? [String: Any],
+              let bounds = CGRect(dictionaryRepresentation: bDict as CFDictionary)
+        else { return true }
+        return abs(bounds.minX - frame.minX) >= 2 || abs(bounds.minY - frame.minY) >= 2
+            || abs(bounds.width - frame.width) >= 2 || abs(bounds.height - frame.height) >= 2
+    }
+
+    // focused_window_frame() -> nil | { x,y,w,h, fullscreen, transitioning,
+    // screenIndex, screen = {x,y,w,h} } -- screen is the window's screen's VISIBLE
+    // frame (menubar/dock excluded, hs screen:frame() parity); transitioning is
+    // windowServerLags.
     func focusedWindowFrame(_ L: OpaquePointer?) -> Int32 {
         guard let win = focusedAXWindow() else {
             lua_pushnil(L)
@@ -527,6 +577,7 @@ extension Native {
         if AXUIElementCopyAttributeValue(win, "AXFullScreen" as CFString, &fsRef) == .success {
             fullscreen = (fsRef as? Bool) ?? false
         }
+        let transitioning = windowServerLags(win, behind: frame)
 
         // The window's screen: the one containing its midpoint, else the first.
         let screens = NSScreen.screens
@@ -541,6 +592,7 @@ extension Native {
 
         pushRect(L, frame)
         lua_pushboolean(L, fullscreen ? 1 : 0); lua_setfield(L, -2, "fullscreen")
+        lua_pushboolean(L, transitioning ? 1 : 0); lua_setfield(L, -2, "transitioning")
         lua_pushinteger(L, lua_Integer(screenIndex + 1)); lua_setfield(L, -2, "screenIndex")
         pushRect(L, visible); lua_setfield(L, -2, "screen")
         return 1
@@ -575,10 +627,53 @@ extension Native {
         guard let pv = AXValueCreate(.cgPoint, &pos), let sv = AXValueCreate(.cgSize, &size) else {
             return false
         }
+        // AppKit ANIMATES each size/position write in an app whose
+        // AXEnhancedUserInterface is on (Chrome, once an assistive client has asked for
+        // it), so the next write of the dance lands mid-animation and the window stops
+        // part-way -- measured on Chrome: the old origin kept, or a size halfway
+        // between old and new. So the flag is off for the write and back on after: it
+        // belongs to whoever set it, and leaving it off would break that tool instead.
+        // The restore has a cost: Chromium and Electron drop full accessibility mode on
+        // the off and rebuild it about 2s after the on (Electron also tells the app
+        // accessibility went away). VoiceOver users are exempt -- both ignore the flag
+        // while it runs.
+        var pid: pid_t = 0
+        let app = AXUIElementGetPid(win, &pid) == .success ? AXUIElementCreateApplication(pid) : nil
+        var euiRef: CFTypeRef?
+        let enhancedUI = app.map {
+            AXUIElementCopyAttributeValue($0, "AXEnhancedUserInterface" as CFString, &euiRef) == .success
+                && (euiRef as? Bool) == true
+        } ?? false
+        var euiOff = AXError.success
+        if enhancedUI, let app {
+            euiOff = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+        }
+        defer {
+            if enhancedUI, let app {
+                let euiOn = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+                // Logged, never gated on: Chrome answers both writes with -25208 (not
+                // implemented) and applies them anyway, so skipping the restore on an
+                // error would leave its flag off. Keyed by outcome as well as pid, so
+                // an unusual code gets its own throttle slot.
+                seamLogThrottled("applyFrame:eui:\(pid):\(euiOff.rawValue):\(euiOn.rawValue)",
+                                 "set frame: \(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "pid \(pid)") "
+                                 + "has AXEnhancedUserInterface on -- off for the write (AXError \(euiOff.rawValue)), "
+                                 + "back on (AXError \(euiOn.rawValue))")
+            }
+        }
+        let sizeErr = AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sv)
+        let posErr = AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, pv)
         AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sv)
-        let ok = AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, pv) == .success
-        AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sv)
-        return ok
+        // The caller only hears false, and "refused" has several causes -- a timeout
+        // (-25204), an invalid element (-25202), an app that rejects the write. The
+        // codes are the difference. A size error alone is routine (fixed-size windows
+        // such as Calculator refuse it) and is not a failure.
+        if posErr != .success {
+            seamLogThrottled("applyFrame:\(posErr.rawValue)",
+                             "set frame refused: position AXError \(posErr.rawValue), "
+                             + "size AXError \(sizeErr.rawValue), target \(Int(x)),\(Int(y)) \(Int(w))x\(Int(h))")
+        }
+        return posErr == .success
     }
 
     // set_focused_window_frame(x, y, w, h) -> bool
@@ -800,6 +895,13 @@ extension Native {
             return 1
         }
         let win = ref.element
+        // A minimized window is listed like any other, and neither SLPS nor AXRaise
+        // brings it off the Dock: focusing one means un-minimizing it first.
+        var minRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success,
+           (minRef as? Bool) == true {
+            AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
         var pid: pid_t = 0
         guard AXUIElementGetPid(win, &pid) == .success else {
             AXUIElementPerformAction(win, kAXRaiseAction as CFString)
@@ -824,7 +926,7 @@ extension Native {
             // across apps from our non-active accessory context.
             AXUIElementPerformAction(win, kAXRaiseAction as CFString)
             AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
-            NSRunningApplication(processIdentifier: pid)?.activate()
+            runningApplication(pid: pid)?.activate()
         }
         lua_pushboolean(L, 1)
         return 1
@@ -1026,7 +1128,7 @@ final class FrameObserverSet {
     private func fire(_ element: AXUIElement) {
         var pid: pid_t = 0
         AXUIElementGetPid(element, &pid)
-        let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+        let bundleID = runningApplication(pid: pid)?.bundleIdentifier ?? ""
         var titleRef: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleRef)
         let title = (titleRef as? String) ?? ""

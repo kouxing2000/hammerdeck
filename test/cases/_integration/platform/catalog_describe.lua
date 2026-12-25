@@ -24,13 +24,14 @@ return {
         ok(#desc == 3, "describe lists all 3 features")
         ok(desc[1].id == "break_reminder" and desc[1].kind == "service", "describe is sorted by id")
         local jumpDesc = desc[3]
-        ok(jumpDesc.id == "window_switcher" and jumpDesc.kind == "action", "window_switcher is an action")
+        ok(jumpDesc.id == "window_switcher" and jumpDesc.kind == "service",
+            "window_switcher is a service (its start() keeps the focus history)")
         -- (window_switcher is single-action since the backward action was
         -- dropped; the "N actions" multi-action summary stays covered by the
         -- hybrid_probe block below.)
-        ok(jumpDesc.triggerDesc == "hotkey: alt+tab",
+        ok(jumpDesc.triggerDesc == "hotkey: ⌥⇥",
             "a single-action feature shows that action's trigger in the list")
-        ok(jumpDesc.actions[1].triggerDesc == "hotkey: alt+tab", "per-action trigger described")
+        ok(jumpDesc.actions[1].triggerDesc == "hotkey: ⌥⇥", "per-action trigger described")
         ok(type(jumpDesc.actions[1].mnemonic) == "string" and jumpDesc.actions[1].mnemonic:find("⌥Tab"),
             "per-action mnemonic surfaced in describe()")
         ok(#jumpDesc.options == 0,
@@ -43,9 +44,20 @@ return {
         -- a feature declares none (host then falls back to the category glyph).
         ok(jumpDesc.icon == "macwindow.on.rectangle",
             "describe() surfaces the per-feature icon overlaid from feature.json")
+        ok(jumpDesc.summary == "Find any window with a quick search.",
+            "Gallery summary flows from feature.json through the real catalog overlay")
+        local i18n = require("platform.i18n")
+        local appdir = require("loader").appdir
+        i18n.configure({ locale = "zh-Hans", appdir = appdir })
+        local translated = registry.describe()[3]
+        ok(translated.summary == "快速搜索，找到想要的窗口。",
+            "Gallery summary uses the feature's translated catalog")
+        ok(translated.description ~= jumpDesc.description,
+            "full localized descriptions remain separate from summaries")
+        i18n.configure({ locale = "en", appdir = appdir })
         -- typed option export incl. enum values, on a synthetic probe
         package.loaded["features._enum_probe"] = {
-            api = 1, id = "enum_probe", name = "Enum Probe",
+            api = 1, id = "enum_probe", name = "Enum Probe", description = "Full probe description.",
             options = { { key = "mode", type = "enum", default = "a",
                           values = { "a", "b", "c" }, labels = { "Ay", "Bee", "Cee" },
                           label = "Mode" } },
@@ -62,6 +74,9 @@ return {
             "typed options (incl. enum values) exported for the form generator")
         ok(probeDesc0.options[1].labels and probeDesc0.options[1].labels[2] == "Bee",
             "enum display labels exported parallel to values")
+        ok(probeDesc0.kind == "action", "a feature with no start() is an action")
+        ok(probeDesc0.summary == nil and probeDesc0.description == "Full probe description.",
+            "old manifests retain an absent summary and the full description fallback")
         registry.unregister("enum_probe")
         local sleepDesc = desc[2]
         ok(sleepDesc.kind == "service" and sleepDesc.triggerDesc == "always-on service",
@@ -118,7 +133,7 @@ return {
             ok(hybrid and hybrid.kind == "service" and hybrid.triggerDesc == "2 actions",
                 "a service + actions hybrid summarizes its ACTIONS, never 'always-on service'")
             ok(single and single.triggerDesc ~= "always-on service"
-                and single.triggerDesc:find("ctrl", 1, true) ~= nil,
+                and single.triggerDesc:find("⌃", 1, true) ~= nil,
                 "a single-action hybrid shows that action's real trigger")
             registry.unregister("hybrid_probe")
             registry.unregister("hybrid_single_probe")

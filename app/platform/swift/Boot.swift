@@ -259,10 +259,17 @@ enum CapsHyperPreference {
     /// leave the user confused later. Distinct from apply()-on-launch, which must
     /// stay silent (no toast on every boot when it's already on).
     @MainActor static func userToggle(to on: Bool) {
+        // The tap is the remap's ownership test (CapsHyperTap.disable()): without
+        // one, turning off writes nothing, so "restored" would be a guess.
+        let owned = CapsHyperTap.shared.isEnabled
         set(on)
         apply()
         if on {
-            if CapsHyperTap.shared.isEnabled {
+            if CapsHyperTap.shared.isPausedForSecureInput {
+                Toast.show(title: CapsHyperTap.secureInputPauseTitle,
+                           text: CapsHyperTap.shared.secureInputPauseHelp,
+                           centered: true, seconds: 6)
+            } else if CapsHyperTap.shared.isEnabled {
                 Toast.show(title: "Caps Lock → Hyper",
                            text: "Caps Lock now acts as ⌘⌥⌃. Double-tap Caps for normal Caps Lock.",
                            centered: true, seconds: 3)
@@ -271,10 +278,14 @@ enum CapsHyperPreference {
                            text: "Grant Accessibility, then toggle again to enable.",
                            centered: true, seconds: 4)
             }
-        } else {
+        } else if owned {
             Toast.show(title: "Caps Lock restored",
                        text: "Caps Lock works normally again.",
                        centered: true, seconds: 2)
+        } else {
+            Toast.show(title: "Caps Lock → Hyper off",
+                       text: "If Caps Lock still does nothing, turn this on and off again, or restart the Mac.",
+                       centered: true, seconds: 4)
         }
     }
 }
@@ -332,9 +343,9 @@ func makeDockIcon() -> NSImage {
 /// The failure goes to the ordinary daily log, not a file of its own: `seamLog` is
 /// live by now (`Native.shared.attach` + `installBindings` run before `bootLua`,
 /// and the log writer only touches files), it is the log "Open Logs" opens and a
-/// bug report attaches, and `pruneOldLogs` keeps the newest 14 entries sorted by
-/// NAME -- so a differently-named file would sort past every `YYYY-MM-DD.log`,
-/// never be pruned, and permanently spend one of those slots.
+/// bug report attaches, and `Native.dailyLogNames` -- what read_log and retention
+/// both go through -- sees only `YYYY-MM-DD.log`, so a differently-named file
+/// would never be served by read_log and never be pruned.
 @MainActor
 private func presentBootFailure(_ error: Error) {
     // Leave the machine as we found it. CapsHyperPreference.apply() runs well
@@ -440,8 +451,9 @@ public func hammerdeckMain() {
     // down by then, so a discarded failure would leave a click that did nothing
     // with no trace anywhere.
     CapsHyperTap.shared.actionRunner = { id, actionId in
+        // The user clicked it, so it counts toward the opt-in statistics.
         let ret = (try? Native.shared.lua.call("platform.registry", "runAction",
-                                               [.string(id), .string(actionId)],
+                                               [.string(id), .string(actionId), .bool(true)],
                                                results: 2)) ?? []
         if ret.first as? Bool == true { return nil }
         return (ret.count > 1 ? ret[1] as? String : nil) ?? "registry.runAction did not answer"
@@ -520,6 +532,10 @@ public func hammerdeckMain() {
         statusBar.offerCrashReportIfNeeded(isFirstRun: isFirstRun)
     }
 
+    // The feature-statistics question: once, on a launch after the first, and
+    // nothing is sent unless the user says yes.
+    FeatureStats.askOnceIfDue(isFirstRun: isFirstRun)
+
     // First launch: open the Homepage, not a bare menubar icon. The Dashboard's
     // get-started card carries the golden path from there -- the Accessibility
     // ask with its why, then the demo moment on the user's own windows -- and the
@@ -570,8 +586,9 @@ public func hammerdeckMain() {
         forName: NSApplication.willTerminateNotification, object: nil, queue: .main
     ) { _ in
         MainActor.assumeIsolated {
-            // Restore plain Caps Lock on a clean quit (clears the hidutil remap);
-            // otherwise Caps would stay a dead F18 key until the next launch.
+            // Restore plain Caps Lock on a clean quit (clears the hidutil remap
+            // this process applied); otherwise Caps would stay a dead F18 key until
+            // a reboot, or until the feature is turned on again with the grant.
             CapsHyperTap.shared.disable()
             // Close the agent door explicitly rather than leaving it to process
             // teardown -- same reasoning as the feature stop below.

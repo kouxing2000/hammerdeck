@@ -13,6 +13,7 @@ return {
 
         registry.register(require("features.clipboard_history"))
         registry.setEnabled("clipboard_history", true)
+        fake.frontmostId, fake.focusedWid = "test.editor", 41
         local histPath = "/fake/data/clipboard_history/history.json"
 
         fake.copyText("alpha")
@@ -44,6 +45,20 @@ return {
         fake.fireTimers("after", 0.15)
         local pk = fake.keyEvents[#fake.keyEvents]
         ok(pk.key == "v" and pk.mods[1] == "cmd", "and pastes it (cmd+v)")
+        local count = #fake.keyEvents
+        fake.pressHotkey("h", { "cmd", "alt", "ctrl" })
+        fake.visibleChooser().userSelect(1)
+        fake.copyText("new password", true)
+        fake.fireTimers("after", 0.15)
+        ok(#fake.keyEvents == count, "history never pastes a newer clipboard item")
+        fake.axTrusted = false
+        local prompts = fake.axPrompts
+        fake.pressHotkey("h", { "cmd", "alt", "ctrl" })
+        fake.visibleChooser().userSelect(1)
+        fake.fireTimers("after", 0.15)
+        ok(#fake.keyEvents == count and fake.axPrompts == prompts + 1,
+            "denied Paste still explains the required permission without typing")
+        fake.axTrusted = true
 
         -- pasteOnSelect off: clipboard only
         fake.settings["hammerdeck.opt.clipboard_history.pasteOnSelect"] = false

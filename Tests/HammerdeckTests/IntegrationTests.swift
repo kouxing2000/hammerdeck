@@ -287,7 +287,7 @@ final class IntegrationTests: XCTestCase {
     }
 
     /// Trigger-glyph rendering exists once per language (KeyGlyphs.swift on the
-    /// Swift side, triggers.lua's `glyph` on the Lua side -- the irreducible
+    /// Swift side, triggers.lua's `glyph` over hotkeys.modGlyphs on the Lua side -- the irreducible
     /// cross-language minimum after the Swift copies were merged, REFACTOR #1).
     /// This drives BOTH with the same specs and asserts they agree, so the two
     /// copies can't silently drift (a new named key, a reordered modifier).
@@ -348,7 +348,7 @@ final class IntegrationTests: XCTestCase {
         let c = try? host.lua.call("platform.triggers", "describe",
             [.table(["type": .string("chord"), "mods": .array([.string("cmd")]),
                      "key": .string("a"), "follows": .array([.string("b"), .string("c")])])]).first ?? nil
-        XCTAssertEqual(c as? String, "chord: cmd+a then b c", "nested array (follows) marshals")
+        XCTAssertEqual(c as? String, "chord: ⌘A then B C", "nested array (follows) marshals")
 
         // Multi-return: registry.runAction on an unknown feature returns
         // (false, reason) -- both results come back across the seam.
@@ -408,17 +408,15 @@ final class IntegrationTests: XCTestCase {
     /// `hidutil property --set` is last-writer-wins and the spawn is no longer
     /// serialized by a blocking wait, so two writes on ONE path race -- and the
     /// losing order leaves Caps remapped to F18 with no tap running, a dead key
-    /// until the next launch reconciles it. The old shape had exactly that pair:
-    /// remap first, then undo it when `tapCreate` was denied, on the
-    /// no-Accessibility path a new user is on.
+    /// for the rest of the session. Remapping first and undoing it when
+    /// `tapCreate` is denied is exactly that pair, on the no-Accessibility path
+    /// a new user is on.
     ///
-    /// The invariant is the ORDER, not a call count. `enable()` legitimately
-    /// mentions the remap twice -- once to clear a stale one left by a crashed
-    /// session, once to apply a new one -- and those branches are mutually
-    /// exclusive, so counting text would fail the correct code. What must stay
-    /// true is that the apply follows `tapCreate`, because that is what leaves
-    /// the denied branch with nothing to undo. Nothing about creating the tap
-    /// depends on the remap: it filters on `f18KeyCode`.
+    /// The invariant is the ORDER: the apply follows `tapCreate`, which is what
+    /// leaves the denied branch with nothing to undo. Nothing about creating the
+    /// tap depends on the remap: it filters on `f18KeyCode`. And the denied branch
+    /// writes nothing at all -- `testCapsHyperNeverClearsARemapItDidNotApply` says
+    /// why -- so `enable()` never clears.
     ///
     /// A source scan rather than a behavioral test on purpose: exercising this
     /// needs the AX grant and remaps the machine's real keyboard.
@@ -462,6 +460,81 @@ final class IntegrationTests: XCTestCase {
             + "denied-grant path, and the two hidutil writes then race with no wait to "
             + "serialize them -- the losing order leaves Caps a dead key. Create the tap "
             + "first and apply the remap only on success.")
+        XCTAssertNil(body.range(of: "remapCapsToF18(false)"),
+            "enable() clears the remap. Its only failure is the denied grant, and a remap "
+            + "already in place then may belong to another running copy: clearing it kills "
+            + "that copy's Hyper key and the user's own hidutil remaps. Write nothing there.")
+    }
+
+    /// Hammerdeck never clears a Caps remap it did not apply.
+    ///
+    /// `hidutil`'s `UserKeyMapping` is one list per login, shared with the user's
+    /// own remapping tools and with every other running copy of Hammerdeck, and
+    /// the clear replaces the whole list. A launch with the pref off (the
+    /// default) that cleared it would wipe the user's own remaps on every launch
+    /// and quit, and kill the Hyper key of another copy running with it on.
+    ///
+    /// Behavioral, through the writer seam: the real write would remap the
+    /// machine's keyboard, and the default pref-off path is the one under test,
+    /// so it needs no Accessibility grant.
+    func testCapsHyperNeverClearsARemapItDidNotApply() {
+        _ = host
+        // Fatal, and before the writer swap: with a live tap, disable() below would
+        // tear it down while the fake writer swallowed the clear, leaving the real
+        // remap with no tap -- a dead Caps key.
+        guard !CapsHyperTap.shared.isEnabled else {
+            XCTFail("precondition: a Caps tap is live in the test process")
+            return
+        }
+        let key = CapsHyperPreference.key
+        let saved = UserDefaults.standard.object(forKey: key)
+        let realWriter = CapsHyperTap.remapCapsToF18
+        var writes: [Bool] = []
+        CapsHyperTap.remapCapsToF18 = { writes.append($0) }
+        defer {
+            CapsHyperTap.remapCapsToF18 = realWriter
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+
+        UserDefaults.standard.set(false, forKey: key)
+        CapsHyperPreference.apply()       // what every pref-off launch runs
+        CapsHyperTap.shared.disable()     // what every quit runs
+        XCTAssertEqual(writes, [],
+            "a process that never applied the Caps remap wrote to UserKeyMapping. That "
+            + "clears the user's own hidutil remaps and another running copy's Hyper key; "
+            + "only the process that applied the remap may clear it.")
+    }
+
+    /// The process that applied the Caps remap clears it on the way out, or a quit
+    /// leaves Caps a dead F18 key. The twin of the test above: together they pin
+    /// "only the applier clears" from both sides.
+    ///
+    /// Gated: it creates a real session event tap, which needs the Accessibility
+    /// grant and sits in the user's live input path while it runs. The writer seam
+    /// keeps the keyboard itself untouched.
+    func testCapsHyperClearsTheRemapItApplied() throws {
+        try requireUITests()
+        _ = host
+        guard !CapsHyperTap.shared.isEnabled else {
+            XCTFail("precondition: a Caps tap is live in the test process")
+            return
+        }
+        let realWriter = CapsHyperTap.remapCapsToF18
+        var writes: [Bool] = []
+        CapsHyperTap.remapCapsToF18 = { writes.append($0) }
+        defer {
+            CapsHyperTap.shared.disable()
+            CapsHyperTap.remapCapsToF18 = realWriter
+        }
+        guard CapsHyperTap.shared.enable() else {
+            throw XCTSkip("tapCreate denied -- this launch context has no Accessibility grant")
+        }
+        XCTAssertEqual(writes, [true], "enable() with the grant applies the remap once")
+        CapsHyperTap.shared.disable()
+        XCTAssertEqual(writes, [true, false],
+            "disable() in the process that applied the remap did not clear it, so a quit "
+            + "or a toggle-off would leave Caps a dead F18 key.")
     }
 
     /// `LuaState.call` reads `module[function]` off whatever `require` handed
@@ -685,6 +758,57 @@ final class IntegrationTests: XCTestCase {
             + "id to previewExempt with a reason: \(missing)")
     }
 
+    /// Each action of a multi-action feature gets its own preview in the trigger
+    /// editor, and one with no scene of its own silently shows the FEATURE's
+    /// gallery loop -- which can show something else entirely: window_snap's
+    /// spread actions previewed a single window being thrown. So every action
+    /// that falls back is listed here with the reason the loop shows it
+    /// truthfully, and anything else needs a case in
+    /// `FeatureArchetype.actionPreview`.
+    func testEveryActionPreviewIsDecided() {
+        host.store.refresh()
+        XCTAssertFalse(host.store.features.isEmpty, "catalog read produced no features")
+        let usesFeatureLoop: [String: String] = [
+            "count_down/start": "the depleting strip is the countdown this starts",
+            "count_down/pause": "pauses and resumes the strip the loop shows",
+            "locate_pointer/main": "the pulse is the locate",
+            "plain_paste/main": "the strip-format effect is the plain paste",
+            "window_grid/grid_3x3": "the loop is the 3x3 grid",
+        ]
+        // Previews that are WRONG today, kept apart so usesFeatureLoop never
+        // vouches for them. A scene for one makes its entry stale below.
+        let knownGaps: [String: String] = [:]
+        let decided = Set(usesFeatureLoop.keys).union(knownGaps.keys)
+        XCTAssertTrue(Set(usesFeatureLoop.keys).isDisjoint(with: knownGaps.keys),
+                      "an action is either shown truthfully or a known gap, not both")
+
+        var fallsBack = Set<String>()
+        // Failed features too: actionPreview reads only ids, and skipping one that
+        // failed to start on some machine would report its entries as stale.
+        for f in host.store.features {
+            if case .none = FeatureArchetype.of(f) { continue }   // no preview at all
+            // A dynamic action is bound from an option editor and gets no trigger
+            // section, so it never shows a preview; a lone action IS the feature.
+            let actions = f.actions.filter { !$0.dynamic }
+            guard actions.count > 1 else { continue }
+            for a in actions {
+                if case .featureLoop = FeatureArchetype.actionPreview(featureId: f.id, actionId: a.id) {
+                    fallsBack.insert("\(f.id)/\(a.id)")
+                }
+            }
+        }
+        XCTAssertFalse(fallsBack.isEmpty, "no action falls back -- the walk saw no multi-action feature")
+        let undecided = fallsBack.subtracting(decided).sorted()
+        XCTAssertEqual(undecided, [],
+            "these actions preview their feature's gallery loop by default. Give each a "
+            + "scene in FeatureArchetype.actionPreview, or, if the loop shows what the "
+            + "action does, add it to usesFeatureLoop with the reason: \(undecided)")
+        let stale = decided.subtracting(fallsBack).sorted()
+        XCTAssertEqual(stale, [],
+            "these listed actions no longer fall back (the action is gone, or "
+            + "now has its own scene) -- delete them: \(stale)")
+    }
+
     func testSettingsBridgeRoundTrip() {
         eval("require('platform.adapter').setSetting('hammerdeck.it.num', 42); return true")
         XCTAssertEqual(UserDefaults.standard.double(forKey: "hammerdeck.it.num"), 42)
@@ -765,37 +889,47 @@ final class IntegrationTests: XCTestCase {
     // reads it via ctx.getState, fetched choices parse from state, and editing the
     // credential re-locks (clears the flag).
     func testValidationGatingStateRoundTrip() {
-        let validatedKey = "hammerdeck.state.text_actions.openaiKey__validated"
-        let modelsKey = "hammerdeck.state.text_actions.openaiKey__models"
-        guard let secret = OptionInfo(
-            ["key": "openaiKey", "type": "secret", "label": "k", "validate": "openai"]) else {
-            return XCTFail("could not build a validatable secret OptionInfo")
-        }
+        let fid = "ittest.\(UUID().uuidString)"
+        let validatedKey = "hammerdeck.state.\(fid).openaiKey__validated"
+        let modelsKey = "hammerdeck.state.\(fid).openaiKey__models"
         defer {
             UserDefaults.standard.removeObject(forKey: validatedKey)
             UserDefaults.standard.removeObject(forKey: modelsKey)
-            host.store.resetOption("text_actions", secret)
         }
 
-        XCTAssertFalse(host.store.isValidated("text_actions", "openaiKey"),
+        XCTAssertFalse(host.store.isValidated(fid, "openaiKey"),
                        "unset -> not validated")
 
         // The durable flag the host writes on success; the feature reads the SAME
         // key via ctx.getState (adapter.getSetting proves the round-trip).
         UserDefaults.standard.set(true, forKey: validatedKey)
-        XCTAssertTrue(host.store.isValidated("text_actions", "openaiKey"))
+        XCTAssertTrue(host.store.isValidated(fid, "openaiKey"))
         XCTAssertEqual(
             eval("return require('platform.adapter').getSetting('\(validatedKey)', false)") as? Bool,
             true, "the feature reads the validated flag through the seam")
 
         // Fetched choices parse from the JSON the host stores.
         UserDefaults.standard.set("[\"gpt-4o\",\"gpt-4o-mini\"]", forKey: modelsKey)
-        XCTAssertEqual(host.store.fetchedChoices("text_actions", "openaiKey"),
+        XCTAssertEqual(host.store.fetchedChoices(fid, "openaiKey"),
                        ["gpt-4o", "gpt-4o-mini"], "fetched model list parses from state")
+    }
 
-        // Editing the credential re-locks the gate.
-        host.store.setOptionValue("text_actions", secret, "sk-new")
-        XCTAssertFalse(host.store.isValidated("text_actions", "openaiKey"),
+    func testEditingCredentialRelocksGate() throws {
+        try requireUITests()
+        let fid = "ittest.\(UUID().uuidString)"
+        let validatedKey = "hammerdeck.state.\(fid).openaiKey__validated"
+        guard let secret = OptionInfo(
+            ["key": "openaiKey", "type": "secret", "label": "k", "validate": "openai"]) else {
+            return XCTFail("could not build a validatable secret OptionInfo")
+        }
+        defer {
+            host.store.resetOption(fid, secret)
+            UserDefaults.standard.removeObject(forKey: validatedKey)
+        }
+        UserDefaults.standard.set(true, forKey: validatedKey)
+        XCTAssertTrue(host.store.isValidated(fid, "openaiKey"))
+        host.store.setOptionValue(fid, secret, "sk-new")
+        XCTAssertFalse(host.store.isValidated(fid, "openaiKey"),
                        "editing the key clears the validated flag")
     }
 
@@ -1085,7 +1219,7 @@ final class IntegrationTests: XCTestCase {
     }
 
     // The card data the Gallery renders, end to end through the real bridge:
-    // category + one-line description, the service/action distinction (a pure
+    // category + full description and benefit summary, the service/action distinction (a pure
     // service has no actions, so its card shows "always on"), and the
     // store-level selection the card click deep-links into the Settings detail.
     func testGalleryCardDataAndDeepLink() {
@@ -1094,7 +1228,9 @@ final class IntegrationTests: XCTestCase {
         let palette = host.store.features.first { $0.id == "command_palette" }
         XCTAssertEqual(palette?.category, "switching")
         XCTAssertFalse(palette?.description.isEmpty ?? true,
-                       "a card needs the one-line description")
+                       "the full description remains available")
+        XCTAssertEqual(palette?.summary, "Search and run any feature action.",
+                       "the Gallery benefit reaches Swift through the real catalog bridge")
 
         let off = host.store.features.first { $0.id == "display_off" }
         XCTAssertEqual(off?.kind, "service")
@@ -1237,17 +1373,30 @@ final class IntegrationTests: XCTestCase {
                        "HAMMERDECK_NO_FIRSTRUN suppresses the greeting (CI / smoke)")
     }
 
-    func testMenuQuickTriggerRunsTheAction() {
+    @discardableResult
+    private func isolatedPasteboard() throws -> NSPasteboard {
+        let pb = NSPasteboard.withUniqueName()
+        Native.shared.pasteboardOverride = pb
+        addTeardownBlock {
+            await MainActor.run {
+                Native.shared.pasteboardOverride?.releaseGlobally()
+                Native.shared.pasteboardOverride = nil
+            }
+        }
+        pb.clearContents()
+        try XCTSkipUnless(pb.setString("fixture", forType: .string),
+                          "the test session has no writable pasteboard service")
+        return pb
+    }
+
+    func testMenuQuickTriggerRunsTheAction() throws {
+        let pb = try isolatedPasteboard()
         // The menubar quick-trigger path: store.runAction -> registry.runAction
         // -> the feature's run(ctx), end to end on the real bridge.
         host.store.setEnabled("plain_paste", true)
         UserDefaults.standard.removeObject(forKey: "hammerdeck.opt.plain_paste.mode")
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
         defer {
             host.store.setEnabled("plain_paste", false)
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
         }
         pb.clearContents()
         pb.setString("   from the menu   ", forType: .string)
@@ -1256,6 +1405,26 @@ final class IntegrationTests: XCTestCase {
                        "the quick trigger should run the real action")
         // The action always pastes after 0.5s; the defer's setEnabled(false)
         // tears the pending timer down long before it could fire.
+    }
+
+    func testMenuQuickTriggerCountsAsTheUsersOwnFire() throws {
+        try isolatedPasteboard()
+        // A menu-bar run is the user's own pick, so with feature statistics on it
+        // counts -- the store must mark it (registry.runAction's byUser), which the
+        // Lua case cannot see because it passes the mark itself.
+        host.store.setEnabled("plain_paste", true)
+        let d = UserDefaults.standard
+        defer {
+            host.store.setEnabled("plain_paste", false)
+            d.removeObject(forKey: FeatureStats.shareKey)
+            d.removeObject(forKey: FeatureStats.countsKey)
+        }
+        d.set(true, forKey: FeatureStats.shareKey)
+        d.removeObject(forKey: FeatureStats.countsKey)
+        host.store.runAction("plain_paste", "main")
+        let stored = d.string(forKey: FeatureStats.countsKey) ?? ""
+        XCTAssertTrue(stored.contains("\"plain_paste\":1"),
+                      "the menu-bar run is counted as the user's (got \(stored))")
     }
 
     // MARK: - Real native panels, driven in-process (no global hotkey)
@@ -1367,16 +1536,15 @@ final class IntegrationTests: XCTestCase {
         pumpAppEvents(0.1)
     }
 
-    func testPasteboardBridge() {
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
-        defer {
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
-        }
+    func testPasteboardBridge() throws {
+        let pb = try isolatedPasteboard()
 
         eval("require('platform.adapter').pasteboardWrite('hammerdeck-it'); return true")
         XCTAssertEqual(pb.string(forType: .string), "hammerdeck-it")
+        XCTAssertEqual(eval("return require('platform.adapter').pasteboardInfo().concealed") as? Bool, false)
+        eval("require('platform.adapter').pasteboardWriteConcealed('synthetic'); return true")
+        XCTAssertTrue(pb.types?.contains(.init("org.nspasteboard.ConcealedType")) == true)
+        XCTAssertEqual(eval("return require('platform.adapter').pasteboardInfo().concealed") as? Bool, true)
 
         pb.clearContents()
         pb.setString("  abc  ", forType: .string)
@@ -1555,6 +1723,53 @@ final class IntegrationTests: XCTestCase {
         eval("_G.itDP = nil; _G.itDPpick = nil; return true")
     }
     #endif
+
+    func testRetentionOnlyExpiresMatchingRegularFiles() throws {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: TestHost.repoRoot)
+            .appendingPathComponent(".build/retention-\(UUID().uuidString)")
+        try XCTSkipUnless(root.resolvingSymlinksInPath().path.hasPrefix(NSHomeDirectory() + "/"),
+                          "retention is restricted to storage under home")
+        let month = root.appendingPathComponent("2025-02")
+        try fm.createDirectory(at: month, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let csv = Data("app,context,seconds\nExample,,100\n".utf8)
+        let owned = month.appendingPathComponent("2025-02-01-apps.csv")
+        let other = month.appendingPathComponent("2025-02-02-apps.csv")
+        let outside = root.appendingPathComponent("other")
+        let link = month.appendingPathComponent("2025-02-03-apps.csv")
+        try csv.write(to: owned)
+        try Data("unrelated".utf8).write(to: other)
+        try csv.write(to: outside)
+        try fm.createSymbolicLink(at: link, withDestinationURL: outside)
+        let sweep = """
+        local headers = {}
+        for d = 1, 3 do headers['2025-02-0' .. d .. '-apps.csv'] = 'app,context,seconds' end
+        return require('platform.adapter').removeSubdir([[\(root.path)]], '2025-02', headers)
+        """
+        XCTAssertEqual(eval(sweep) as? Bool, true)
+        XCTAssertFalse(fm.fileExists(atPath: owned.path))
+        XCTAssertEqual(try Data(contentsOf: other), Data("unrelated".utf8))
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: link.path), outside.path)
+        XCTAssertEqual(try Data(contentsOf: outside), csv)
+        XCTAssertEqual(eval(sweep) as? Bool, false)
+
+        let saved = root.appendingPathComponent("saved")
+        try fm.moveItem(at: month, to: saved)
+        try csv.write(to: saved.appendingPathComponent(owned.lastPathComponent))
+        try fm.createSymbolicLink(at: month, withDestinationURL: saved)
+        XCTAssertEqual(eval(sweep) as? Bool, false)
+        XCTAssertEqual(try Data(contentsOf: owned), csv)
+        try fm.removeItem(at: month)
+        try csv.write(to: month)
+        XCTAssertEqual(eval(sweep) as? Bool, false)
+        XCTAssertEqual(try Data(contentsOf: month), csv)
+        try fm.removeItem(at: month)
+        try fm.createDirectory(at: month, withIntermediateDirectories: false)
+        try csv.write(to: owned)
+        XCTAssertEqual(eval(sweep) as? Bool, true)
+        XCTAssertFalse(fm.fileExists(atPath: month.path))
+    }
 
     func testDataDirAndAppTrackingBridge() {
         let dir = eval("return require('platform.adapter').dataDir()") as? String
@@ -2130,6 +2345,12 @@ final class IntegrationTests: XCTestCase {
         XCTAssertNotNil(mouse?["x"] as? Double)
         XCTAssertNotNil(mouse?["y"] as? Double)
 
+        // Fronting an app nobody is running is refused, not crashed, and
+        // activates nothing (so it is safe while the user is at the keyboard).
+        XCTAssertEqual(eval("return require('platform.adapter').frontAppWindows('com.example.no-such-app-42')") as? Bool,
+                       false)
+        XCTAssertEqual(eval("return require('platform.adapter').frontAppWindows('')") as? Bool, false)
+
         // Focused-window read: a table with a coherent screen reference, or
         // nil (headless session) -- never a crash. Skipped behind the lock
         // screen, where loginwindow reports a zero-size focused window.
@@ -2140,6 +2361,10 @@ final class IntegrationTests: XCTestCase {
             XCTAssertTrue((1...screens.count).contains(idx),
                           "screenIndex points into screenFrames()")
             XCTAssertNotNil((f["screen"] as? [String: Any])?["w"] as? Double)
+            // A window nobody is moving reads as caught up. Stuck at true, every
+            // Window Snap press would wait out its full 3s ceiling.
+            XCTAssertEqual(f["transitioning"] as? Bool, false,
+                           "a still window is not reported as transitioning")
         }
     }
 
@@ -3320,27 +3545,49 @@ final class IntegrationTests: XCTestCase {
         eval("_G.itFav = nil; return true")
     }
 
-    func testLogFileWrittenAndPruned() {
+    // Retention is covered on a temp folder by
+    // McpServerTests.testReadLogAndRetentionOrderDailyLogsByWriteTime; against the
+    // real logs folder it could only fail on a machine that already holds 14 days.
+    func testLogLineReachesDailyFile() {
         // Always-on file logging: a ctx.log line lands in today's file.
         eval("require('platform.adapter').log('integration log probe'); return true")
-        let day = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
-            .string(from: Date())
-        let todayLog = Native.logsDir.appendingPathComponent(day + ".log").path
+        let todayLog = Native.logsDir.appendingPathComponent(Native.dailyLogName()).path
         let content = (try? String(contentsOfFile: todayLog, encoding: .utf8)) ?? ""
         XCTAssertTrue(content.contains("integration log probe"),
                       "log lines must reach the daily file, not just stdout")
+        // The writer's name must be one the readers accept, as their newest.
+        XCTAssertEqual(Native.dailyLogNames().last, Native.dailyLogName(),
+                       "read_log and retention must see the file being written as the newest")
+    }
 
-        // Retention: ancient files are pruned, recent ones kept.
-        let fm = FileManager.default
-        let ancient = Native.logsDir.appendingPathComponent("2020-01-01.log")
-        fm.createFile(atPath: ancient.path, contents: Data("old".utf8))
-        Native.pruneOldLogs(keep: 14)
-        XCTAssertFalse(fm.fileExists(atPath: ancient.path) &&
-                       ((try? fm.contentsOfDirectory(atPath: Native.logsDir.path))?
-                           .filter { $0.hasSuffix(".log") }.count ?? 0) > 14,
-                       "files beyond the keep window are pruned")
-        try? fm.removeItem(at: ancient)   // tidy in case the dir held < keep files
-        XCTAssertTrue(fm.fileExists(atPath: todayLog), "today's log always survives")
+    /// Two processes write the same day's file (a dev build next to an
+    /// installed one, `swift test` next to the running app). Each line must land
+    /// at the file's CURRENT end, never at an offset this process remembered,
+    /// or it overwrites whatever the other process appended since.
+    func testLogLineAppendsAfterAnotherWritersLine() throws {
+        let tag = UUID().uuidString
+        eval("require('platform.adapter').log('append probe A \(tag)'); return true")
+        let path = Native.logsDir.appendingPathComponent(Native.dailyLogName()).path
+
+        // Another writer's line, through its own append-mode descriptor.
+        let fd = open(path, O_WRONLY | O_APPEND)
+        XCTAssertGreaterThanOrEqual(fd, 0, "the daily file exists after line A")
+        let other = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let marker = "append probe marker \(tag) from another writer\n"
+        try other.write(contentsOf: Data(marker.utf8))
+        try other.close()
+
+        // Longer than the marker, so writing it at a stale offset covers the marker.
+        let lineB = "append probe B \(tag) -- written after the line of the other writer"
+        eval("require('platform.adapter').log('\(lineB)'); return true")
+
+        // Decoded leniently: the real daily log may already hold a byte sequence
+        // cut mid-character by another writer, and that must not fail this test.
+        let content = String(decoding: try Data(contentsOf: URL(fileURLWithPath: path)),
+                             as: UTF8.self)
+        XCTAssertTrue(content.contains("append probe A \(tag)"), "line A is intact")
+        XCTAssertTrue(content.contains(marker), "the other writer's line is intact")
+        XCTAssertTrue(content.contains(lineB + "\n"), "line B is intact")
     }
 
     // MARK: - Tier 2: end-to-end hotkey via synthesized CGEvents (gated)
@@ -3350,14 +3597,11 @@ final class IntegrationTests: XCTestCase {
         try XCTSkipUnless(canDeliverSynthesizedHotkeys(),
             "this environment cannot deliver synthesized hotkeys (grant Accessibility to the terminal running `swift test`)")
 
+        let pb = try isolatedPasteboard()
         host.store.setEnabled("plain_paste", true)
         UserDefaults.standard.removeObject(forKey: "hammerdeck.opt.plain_paste.mode")
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
         defer {
             host.store.setEnabled("plain_paste", false)
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
         }
 
         pb.clearContents()
@@ -3401,6 +3645,7 @@ final class IntegrationTests: XCTestCase {
         try XCTSkipUnless(canDeliverSynthesizedHotkeys(),
             "this environment cannot deliver synthesized hotkeys (grant Accessibility to the terminal running `swift test`)")
 
+        let pb = try isolatedPasteboard()
         host.store.setEnabled("plain_paste", true)
         UserDefaults.standard.removeObject(forKey: "hammerdeck.opt.plain_paste.mode")
         // Bind the action to a chord: ⌘⇧A, then B.
@@ -3409,13 +3654,9 @@ final class IntegrationTests: XCTestCase {
             TriggerSpec(type: "chord", mods: ["cmd", "shift"], key: "a", follows: ["b"]))
         XCTAssertNil(bindErr)
 
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
         defer {
             host.store.clearTrigger("plain_paste", "main")
             host.store.setEnabled("plain_paste", false)
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
         }
         pb.clearContents()
         pb.setString("  padded text  ", forType: .string)
@@ -3461,16 +3702,13 @@ final class IntegrationTests: XCTestCase {
         try XCTSkipUnless(canDeliverSynthesizedHotkeys(),
             "this environment cannot deliver synthesized hotkeys (grant Accessibility to the terminal running `swift test`)")
 
+        let pb = try isolatedPasteboard()
         host.store.setEnabled("plain_paste", true)
         UserDefaults.standard.removeObject(forKey: "hammerdeck.opt.plain_paste.mode")
 
-        let pb = NSPasteboard.general
-        let saved = pb.string(forType: .string)
         defer {
             host.store.clearTrigger("plain_paste", "main")
             host.store.setEnabled("plain_paste", false)
-            pb.clearContents()
-            if let saved { pb.setString(saved, forType: .string) }
         }
 
         let src = CGEventSource(stateID: .hidSystemState)

@@ -42,15 +42,22 @@ return {
         ok(lf.x == 0 and lf.y == 0 and lf.w == 1000 and lf.h == 800,
             "75% window toggles to maximized")
 
-        -- fullscreen: exits, then retries after the settle timer
+        -- Fire the settle wait's polls until it ends (bounded); returns how many.
+        local function settle()
+            local rounds = 0
+            while fake.fireTimers("after") > 0 and rounds < 100 do rounds = rounds + 1 end
+            return rounds
+        end
+
+        -- fullscreen: exits, then applies once the window has settled
         fake.focusedWindow = { x = 0, y = 0, w = 1000, h = 800, screenIndex = 1, fullscreen = true }
         local framesBefore = #fake.windowFrames
         fake.pressHotkey("return", AC)
         ok(fake.fullscreenSets[#fake.fullscreenSets] == false and #fake.windowFrames == framesBefore,
             "fullscreen exits first, no frame change yet")
-        fake.fireTimers("after", 0.5)
+        settle()
         lf = lastFrame()
-        ok(lf.w == 750 and lf.h == 600, "the retry then applies the toggle")
+        ok(lf.w == 750 and lf.h == 600, "the toggle applies once the window has settled")
 
         -- W-6: the HALF snaps get the same fullscreen prologue the header promises.
         -- AX refuses a frame write to a fullscreen window, so without it `left` was a
@@ -63,10 +70,10 @@ return {
             ok(fake.fullscreenSets[#fake.fullscreenSets] == false
                 and #fake.windowFrames == before,
                 "a half-snap on a fullscreen window exits fullscreen first (W-6)")
-            fake.fireTimers("after", 0.5)
+            settle()
             lf = lastFrame()
             ok(lf.x == 0 and lf.w == 500 and lf.h == 800,
-                "...and the retry then applies the left half")
+                "...and the left half applies once the window has settled")
         end
 
         -- W-7: "already maximized" is a tolerance, not float equality. An app that
@@ -126,6 +133,108 @@ return {
             fake.pressHotkey("[", AC)
             ok(lastFrame().x < 0, "[ throws to the screen on the left")
             fake.screenList = saved
+        end
+
+        -- A fullscreen window thrown to another display waits for the window server
+        -- to finish the exit, not a fixed beat: AXFullScreen reads false at once
+        -- while the animation runs on, and a frame written inside it lands on the
+        -- new display still owned by the old display's Space -- drawn by neither.
+        do
+            fake.focusedWindow = { x = 0, y = 0, w = 1000, h = 800, screenIndex = 1,
+                                   fullscreen = true }
+            local before = #fake.windowFrames
+            fake.pressHotkey("]", AC)
+            fake.focusedWindow.transitioning = true    -- the exit animation in flight
+            for _ = 1, 5 do fake.fireTimers("after") end
+            ok(#fake.windowFrames == before,
+                "no frame is written while the fullscreen exit is still in flight")
+            fake.focusedWindow.transitioning = false
+            fake.fireTimers("after")
+            ok(#fake.windowFrames == before + 1 and lastFrame().x >= 1000,
+                "...and the throw lands once the window server has caught up")
+        end
+
+        -- After a fullscreen exit nothing applies before the 0.5s floor, even when
+        -- the window reads settled at the first poll.
+        do
+            fake.focusedWindow = { x = 0, y = 0, w = 1000, h = 800, screenIndex = 1,
+                                   fullscreen = true }
+            local before = #fake.windowFrames
+            fake.pressHotkey("]", AC)
+            for _ = 1, 4 do fake.fireTimers("after") end
+            ok(#fake.windowFrames == before, "no throw before the 0.5s floor after a fullscreen exit")
+            fake.fireTimers("after")
+            ok(#fake.windowFrames == before + 1, "...and it lands at the floor")
+        end
+
+        -- A window the window server never catches up with is thrown at the 3s
+        -- ceiling rather than never.
+        do
+            fake.focusedWindow = { x = 0, y = 0, w = 1000, h = 800, screenIndex = 1,
+                                   transitioning = true }
+            local before = #fake.windowFrames
+            fake.pressHotkey("]", AC)
+            local rounds = settle()
+            ok(rounds < 100 and #fake.windowFrames == before + 1,
+                "a window that never settles is thrown at the ceiling, once")
+            fake.focusedWindow.transitioning = false
+        end
+
+        -- An app that never leaves fullscreen ends the wait instead of polling
+        -- forever: a retry would land straight back in the exit.
+        do
+            fake.focusedWindow = { x = 0, y = 0, w = 1000, h = 800, screenIndex = 1,
+                                   fullscreen = true, fullscreenStuck = true }
+            local before = #fake.windowFrames
+            fake.pressHotkey("]", AC)
+            local rounds = 0
+            while fake.fireTimers("after") > 0 and rounds < 100 do rounds = rounds + 1 end
+            ok(rounds < 100 and #fake.windowFrames == before,
+                "a window that stays fullscreen stops the wait with nothing applied")
+        end
+
+        -- A press while the window server still lags waits too, with no fullscreen
+        -- write: AXFullScreen already reads false for a second press during the
+        -- exit, or for a press right after the user left fullscreen themselves.
+        do
+            fake.focusedWindow = { x = 0, y = 0, w = 1000, h = 800, screenIndex = 1,
+                                   transitioning = true }
+            local sets, before = #fake.fullscreenSets, #fake.windowFrames
+            fake.pressHotkey("]", AC)
+            ok(#fake.windowFrames == before and #fake.fullscreenSets == sets,
+                "a lagging, non-fullscreen window waits without a fullscreen write")
+            fake.focusedWindow.transitioning = false
+            fake.fireTimers("after")
+            ok(#fake.windowFrames == before + 1, "...then throws once it has settled")
+        end
+
+        -- A second press during the wait is dropped, so the window is thrown once:
+        -- its own wait would land a second frame right after the first.
+        do
+            fake.focusedWindow = { x = 0, y = 0, w = 1000, h = 800, screenIndex = 1,
+                                   fullscreen = true }
+            local before = #fake.windowFrames
+            fake.pressHotkey("]", AC)
+            fake.focusedWindow.transitioning = true
+            fake.pressHotkey("]", AC)                  -- the impatient second press
+            fake.fireTimers("after")
+            ok(#fake.windowFrames == before, "a second press during the exit writes nothing")
+            fake.focusedWindow.transitioning = false
+            settle()
+            ok(#fake.windowFrames == before + 1, "...and the window is thrown once, not twice")
+        end
+
+        -- A poll that briefly finds no focused window keeps waiting.
+        do
+            local w = { x = 0, y = 0, w = 1000, h = 800, screenIndex = 1, fullscreen = true }
+            fake.focusedWindow = w
+            local before = #fake.windowFrames
+            fake.pressHotkey("]", AC)
+            fake.focusedWindow = nil
+            fake.fireTimers("after")
+            fake.focusedWindow = w
+            settle()
+            ok(#fake.windowFrames == before + 1, "a poll with no focused window keeps the wait going")
         end
 
         -- (The thirds are no longer hardcoded snap actions: they live as a QUICK-ADD
@@ -232,6 +341,214 @@ return {
                 "swap without Accessibility onboards (alert), moves nothing, opens no picker")
             fake.axTrusted = true
             fake.windows = {}
+        end
+
+        -- SPREAD: an app's windows shared evenly over every display, fewest moves.
+        -- Equal screens keep the landing geometry a plain +1000 shift.
+        do
+            fake.screenList = {
+                { x = 0,    y = 0, w = 1000, h = 800 },
+                { x = 1000, y = 0, w = 1000, h = 800 },
+            }
+            fake.focusedWindow = { x = 100, y = 100, w = 200, h = 150, screenIndex = 1 }
+            local function setsById()
+                local by = {}
+                for _, s in ipairs(fake.windowFrameSets) do by[s.id] = s end
+                return by
+            end
+            -- front-to-back: four com.a windows on display 1, one com.b, one minimized com.a
+            fake.windows = {
+                { id = 71, x = 100, y = 100, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 72, x = 150, y = 120, w = 200, h = 150, bundleID = "com.b", appName = "B" },
+                { id = 73, x = 200, y = 140, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 74, x = 250, y = 160, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 75, x = 300, y = 180, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 76, x = 350, y = 200, w = 200, h = 150, bundleID = "com.a", appName = "A",
+                  minimized = true },
+            }
+            fake.frontmost, fake.frontmostId = "A", "com.a"
+            fake.windowFrameSets = {}
+            local quiet = #fake.alerts
+            assert(registry.runAction("window_snap", "spread_app"))
+            local by = setsById()
+            ok(#fake.alerts == quiet, "spread this app: 484x784 tiles are not crowded, so no alert")
+            local function is(f, x, y, w, h)
+                return f ~= nil and f.x == x and f.y == y and f.w == w and f.h == h
+            end
+            -- 2 + 2, each display a 2x1 grid with an 8pt gap: 500-wide cells inset to 484x784.
+            -- 74/75 (backmost) cross to display 2 at 1250/1300 first, so their nearest
+            -- slots are 2's left and right; 71/73 stay on 1 and split it the same way.
+            ok(#fake.windowFrameSets == 4 and is(by[71], 8, 8, 484, 784) and is(by[73], 508, 8, 484, 784),
+                "spread this app: the windows that stay tile their display, each in the nearer slot")
+            ok(is(by[74], 1008, 8, 484, 784) and is(by[75], 1508, 8, 484, 784),
+                "spread this app: the backmost two cross displays and tile there, one write each")
+            ok(not by[72] and not by[76], "spread this app: other apps and minimized windows are untouched")
+            ok(#fake.frontedApps == 1 and fake.frontedApps[1] == "com.a",
+                "spread this app: the app's windows are brought to the front in one call")
+
+            -- now spread and tiled: pressing again writes nothing and says so, even
+            -- with every window a few points off its slot (a terminal snapping its size)
+            local final = { [71] = { 8, 8 }, [73] = { 508, 8 }, [74] = { 1008, 8 }, [75] = { 1508, 8 } }
+            for _, w in ipairs(fake.windows) do
+                local f = final[w.id]
+                if f then w.x, w.y, w.w, w.h = f[1] + 3, f[2] + 5, 484 - 6, 784 - 10 end
+            end
+            fake.windowFrameSets = {}
+            local before = #fake.alerts
+            fake.frontedApps = {}
+            assert(registry.runAction("window_snap", "spread_app"))
+            ok(#fake.windowFrameSets == 0 and #fake.alerts == before + 1,
+                "spread this app: an already-spread app moves nothing and alerts")
+            ok(#fake.frontedApps == 1,
+                "spread this app: pressing again still fronts the windows (uncovers a buried one)")
+
+            -- three windows: display 2 gets ONE, which keeps its relative spot (a lone
+            -- window is not maximized); the two left on display 1 still tile
+            fake.windows = {
+                { id = 91, x = 100, y = 100, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 92, x = 200, y = 140, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 93, x = 300, y = 180, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+            }
+            fake.windowFrameSets = {}
+            assert(registry.runAction("window_snap", "spread_app"))
+            by = setsById()
+            ok(#fake.windowFrameSets == 3 and is(by[93], 1300, 180, 200, 150),
+                "spread this app: a lone window on its display keeps its relative spot")
+            ok(is(by[91], 8, 8, 484, 784) and is(by[92], 508, 8, 484, 784),
+                "spread this app: the two that stay still tile their display")
+
+            -- crowded: six windows make 3 per display, a 3x1 grid of 317-wide tiles,
+            -- under the 480-wide floor. The spread runs, then the alert names the
+            -- display's count and Window Rewind's LIVE undo key: the default, a
+            -- rebound key, and no key at all once Rewind is off.
+            local function six()
+                local wins = {}
+                for i = 1, 6 do
+                    wins[i] = { id = 60 + i, wid = 600 + i, x = 50 * i, y = 40 * i, w = 200, h = 150,
+                                bundleID = "com.a", appName = "A" }
+                end
+                return wins
+            end
+            local function spreadCrowded()
+                fake.windows, fake.windowFrameSets = six(), {}
+                local n = #fake.alerts
+                assert(registry.runAction("window_snap", "spread_app"))
+                return #fake.windowFrameSets, #fake.alerts == n + 1 and fake.alerts[#fake.alerts] or nil
+            end
+            registry.register(require("features.window_rewind"))
+            registry.setEnabled("window_rewind", true)
+            local wrote, said = spreadCrowded()
+            ok(wrote == 6 and said == "Tight fit: 3 windows on one display. ⌃⌥⌘Z undoes it.",
+                "crowded spread: still spreads, then names the count and Rewind's undo key")
+            ok(registry.setTrigger("window_rewind", "undo",
+                { type = "hotkey", mods = { "ctrl", "shift" }, key = "u" }), "rebind Rewind's undo")
+            wrote, said = spreadCrowded()
+            ok(said == "Tight fit: 3 windows on one display. ⌃⇧U undoes it.",
+                "crowded spread: the alert follows a rebound undo key")
+            registry.clearTrigger("window_rewind", "undo")
+
+            -- the undo the alert promises takes back the WHOLE spread, even when the
+            -- batch straddles a second (Rewind groups writes by whole-second gaps)
+            local setFrame, writes = fake.adapter.setWindowFrame, 0
+            fake.adapter.setWindowFrame = function(id, f)
+                writes = writes + 1
+                if writes == 4 then fake.clockOffset = fake.clockOffset + 2 end
+                return setFrame(id, f)
+            end
+            wrote = spreadCrowded()
+            fake.adapter.setWindowFrame = setFrame
+            local start = six()
+            fake.windowFrameSets = {}
+            assert(registry.runAction("window_rewind", "undo"))
+            local back = 0
+            for i, w in ipairs(fake.windows) do
+                if w.x == start[i].x and w.y == start[i].y and w.w == start[i].w then back = back + 1 end
+            end
+            ok(wrote == 6 and writes == 6 and back == 6,
+                "crowded spread: one undo restores all six windows across a second boundary")
+            registry.setEnabled("window_rewind", false)
+            wrote, said = spreadCrowded()
+            ok(wrote == 6 and said == "Tight fit: 3 windows on one display.",
+                "crowded spread: with Window Rewind off, the alert promises no undo")
+
+            -- a frontmost app with one window: alert, nothing moves
+            fake.frontmost, fake.frontmostId = "B", "com.b"
+            fake.windowFrameSets, fake.frontedApps = {}, {}
+            before = #fake.alerts
+            assert(registry.runAction("window_snap", "spread_app"))
+            ok(#fake.windowFrameSets == 0 and #fake.alerts == before + 1
+                and fake.alerts[#fake.alerts]:match("^B ") ~= nil and #fake.frontedApps == 0,
+                "spread this app: one window alerts by app name, moves and fronts nothing")
+
+            -- the picker: one row per app with 2+ windows, the frontmost checked
+            fake.windows = {
+                { id = 81, x = 100, y = 100, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 82, x = 150, y = 120, w = 200, h = 150, bundleID = "com.b", appName = "B" },
+                { id = 83, x = 200, y = 140, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 84, x = 250, y = 160, w = 200, h = 150, bundleID = "com.b", appName = "B" },
+                { id = 85, x = 300, y = 180, w = 200, h = 150, bundleID = "com.c", appName = "C" },
+            }
+            fake.frontmost, fake.frontmostId = "B", "com.b"
+            fake.windowFrameSets = {}
+            local nPickers = #fake.windowPickers
+            assert(registry.runAction("window_snap", "spread_apps"))
+            ok(#fake.windowPickers == nPickers + 1 and #fake.windowFrameSets == 0,
+                "spread apps: the picker opens and nothing moves yet")
+            local wp = fake.windowPickers[#fake.windowPickers]
+            ok(#wp.items == 2 and wp.items[1].bundleID == "com.b" and wp.items[2].bundleID == "com.a",
+                "spread apps: one row per app with 2+ windows, frontmost app first (C has one)")
+            ok(wp.items[1].checked == true and wp.items[2].checked == false and wp.min == 1,
+                "spread apps: only the frontmost app starts checked; one app is enough")
+            ok(wp.confirmVerb == "Spread", "spread apps: the picker confirms with its own verb")
+            fake.frontedApps = {}
+            wp.confirm({ 1, 2 })
+            by = setsById()
+            -- each app sends its backmost window to display 2 (A: 83, B: 84); then each
+            -- display tiles BOTH apps' windows together, one 2x1 grid, so neither
+            -- app's tiles sit under the other's. 85 (C, not picked) is untouched.
+            ok(#fake.windowFrameSets == 4 and is(by[81], 8, 8, 484, 784) and is(by[82], 508, 8, 484, 784),
+                "spread apps: the picked apps share display 1's grid, one slot each")
+            ok(is(by[83], 1008, 8, 484, 784) and is(by[84], 1508, 8, 484, 784) and not by[85],
+                "spread apps: each app's backmost window crosses, and display 2 tiles them together")
+            ok(#fake.frontedApps == 2 and fake.frontedApps[1] == "com.a" and fake.frontedApps[2] == "com.b",
+                "spread apps: apps are fronted last-listed first, so the first-listed ends on top")
+
+            -- cancelling the picker moves nothing
+            fake.windowFrameSets, fake.frontedApps = {}, {}
+            assert(registry.runAction("window_snap", "spread_apps"))
+            fake.windowPickers[#fake.windowPickers].cancel()
+            ok(#fake.windowFrameSets == 0 and #fake.frontedApps == 0, "spread apps: cancel moves and fronts nothing")
+
+            -- one display: nowhere to move, so the app's windows tile side by side in
+            -- place -- 41 nearer the left slot, 42 the right -- and C is untouched
+            fake.screenList = { { x = 0, y = 0, w = 1000, h = 800 } }
+            fake.windows = {
+                { id = 41, x = 100, y = 100, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 42, x = 200, y = 140, w = 200, h = 150, bundleID = "com.a", appName = "A" },
+                { id = 43, x = 300, y = 180, w = 200, h = 150, bundleID = "com.c", appName = "C" },
+            }
+            fake.frontmost, fake.frontmostId = "A", "com.a"
+            fake.windowFrameSets, fake.frontedApps = {}, {}
+            before = #fake.alerts
+            assert(registry.runAction("window_snap", "spread_app"))
+            by = setsById()
+            ok(#fake.windowFrameSets == 2 and is(by[41], 8, 8, 484, 784) and is(by[42], 508, 8, 484, 784)
+                and #fake.alerts == before and #fake.frontedApps == 1,
+                "spread with one display tiles the app in place, no alert, and fronts it")
+            for _, w in ipairs(fake.windows) do
+                local s = by[w.id]
+                if s then w.x, w.y, w.w, w.h = s.x, s.y, s.w, s.h end
+            end
+            fake.windowFrameSets = {}
+            assert(registry.runAction("window_snap", "spread_app"))
+            ok(#fake.windowFrameSets == 0 and fake.alerts[#fake.alerts] == "Already side by side",
+                "spread with one display: pressing again says it is already side by side")
+            nPickers = #fake.windowPickers
+            assert(registry.runAction("window_snap", "spread_apps"))
+            ok(#fake.windowPickers == nPickers + 1, "spread apps with one display opens the picker")
+            fake.windowPickers[#fake.windowPickers].cancel()
+
+            fake.windows, fake.frontmost, fake.frontmostId = {}, nil, ""
         end
 
         -- no focused window -> plain alert (trusted)

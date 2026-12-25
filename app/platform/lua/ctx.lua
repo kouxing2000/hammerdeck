@@ -61,7 +61,17 @@ local window_ops = require("platform.window_ops")
 ---@field w number
 ---@field h number
 
----One row of `ctx.window.list()`, most-recently-focused first.
+---`ctx.window.frame()`: the focused window's frame plus where it sits.
+---@class FocusedFrame : Frame
+---@field fullscreen boolean
+---@field transitioning boolean  the window server still lags this frame: a
+---                              fullscreen exit in flight, or ~90ms after any
+---                              frame write. A frame written to ANOTHER display
+---                              now strands the window off every display.
+---@field screenIndex integer     indexes ctx.screen.frames()
+---@field screen Frame            that display's VISIBLE frame
+
+---One row of `ctx.window.list()`, front-to-back stacking order (not focus recency).
 ---@class WindowInfo : Frame
 ---@field id integer          valid ONLY until the next list() -- never persist it
 ---@field wid integer         OS-stable CGWindowID (0 = unresolved); the key for
@@ -162,6 +172,20 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
         h = track(start(onDeliver))
         if delivered then h.stop() end
         return h
+    end
+
+    -- A one-shot PANEL (a picker, a prompt, the chat window) is the same thing:
+    -- its end callback `endCb` (the pick, the submit, the close) is its delivery,
+    -- so the handle retires there and the caller never has to stop() it. The
+    -- caller's opts are copied, not modified. Stopping a panel from inside its own
+    -- end callback is safe: the bridge defers the close past the panel's frame.
+    local function trackPanel(open, opts, endCb)
+        local o = {}
+        for k, v in pairs(opts) do o[k] = v end
+        return trackOneShot(function(onEnd)
+            o[endCb] = onEnd
+            return open(o)
+        end, opts[endCb])
     end
 
     local scope = {}
@@ -336,10 +360,15 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     ---@param fn fun()
     ---@return Handle
     function ctx.everySeconds(n, fn)       return track(adapter.everySeconds(n, fn)) end
+    -- A one-shot, so it retires its scope entry when it fires (trackOneShot): a
+    -- service that schedules one per event would otherwise hold every fired
+    -- timer's entry until disable.
     ---@param n number seconds to wait
     ---@param fn fun()
     ---@return Handle
-    function ctx.afterSeconds(n, fn)       return track(adapter.afterSeconds(n, fn)) end
+    function ctx.afterSeconds(n, fn)
+        return trackOneShot(function(f) return adapter.afterSeconds(n, f) end, fn)
+    end
     ---@param timeStr string "HH:MM" (00:00-23:59)
     ---@param fn fun()
     ---@return Handle
@@ -356,14 +385,19 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     ---One-shot "pick an action" dialog. `onChoose` receives the chosen row's
     ---stable id (or its 1-based index when the row declares none) -- NOT the
     ---label. Dismissal passes nil alone. See adapter.askChoice for why.
+    ---askChoice, askWindows, askText and chat leave the scope by themselves when
+    ---they end (see trackPanel); stop() is only for closing one early.
     ---@param opts { title: string?, infos: string[]?, actions: (ChoiceAction|string)[], onChoose: fun(choiceId: string|integer|nil, label: string?) }
     ---@return Handle handle -- also carries dismiss()
-    function ctx.askChoice(opts) return track(adapter.askChoice(opts)) end
-    -- One-shot multi-select picker (all pre-checked; uncheck to exclude). The
-    -- one-shot frees itself on completion, so a well-behaved caller stops the
-    -- returned handle in its onChoose to drop it from the scope immediately.
-    function ctx.askWindows(opts) return track(adapter.askWindows(opts)) end
-    function ctx.askText(opts)   return track(adapter.askText(opts)) end
+    function ctx.askChoice(opts) return trackPanel(adapter.askChoice, opts, "onChoose") end
+    -- One-shot multi-select picker (rows optionally grouped under a header with a
+    -- whole-group Deck button; see adapter.askWindows).
+    function ctx.askWindows(opts) return trackPanel(adapter.askWindows, opts, "onChoose") end
+    function ctx.askText(opts)   return trackPanel(adapter.askText, opts, "onSubmit") end
+    -- A floating chat window (see adapter.chat); the feature keeps the
+    -- conversation and hands the whole of it to setMessages after each change.
+    -- It leaves the scope on onClose (onSend can fire any number of times).
+    function ctx.chat(opts)      return trackPanel(adapter.chat, opts, "onClose") end
     -- `screenFrame` (optional, a ctx.screen.frames() row) pins the banner to
     -- that screen's top edge (else: the key window's screen).
     function ctx.banner(text, screenFrame)
@@ -392,6 +426,8 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     -- only passed when the cell COUNT changed (see adapter.deckWidget).
     function ctx.deckWidget(opts) return track(adapter.deckWidget(opts)) end
     function ctx.fanWidget(opts) return track(adapter.fanWidget(opts)) end
+    -- Memory Room's overlay (see adapter.roomPanel for the spec shape).
+    function ctx.roomPanel(spec, onPick) return track(adapter.roomPanel(spec, onPick)) end
     function ctx.progressBar()   return track(adapter.progressBar()) end
     function ctx.usageWidget(screenIndex) return track(adapter.usageWidget(screenIndex)) end
     -- enter a modal hotkey group (see platform/modal.lua); stop() exits.
@@ -430,7 +466,9 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     ctx.window = {}
     -- Routed through window_ops so window_history captures the snapshot (lets a
     -- following setFrameFor batch resolve before-frames without re-listing).
-    ---Every standard window, most-recently-focused first. Returns {} when the
+    ---Every standard window, in front-to-back STACKING order -- not focus recency:
+    ---activating an app lifts all of its windows at once, so they come out clumped
+    ---by app (window_switcher keeps its own focus history). Returns {} when the
     ---Accessibility permission is missing -- check axTrusted()/axPrompt() to
     ---onboard rather than treating empty as "no windows".
     ---@return WindowInfo[]
@@ -442,7 +480,7 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     ---@param id integer from a CURRENT list() -- ids die at the next list
     ---@return boolean
     function ctx.window.focus(id)        return adapter.focusWindow(id) end
-    ---@return Frame|nil nil when there is no focused window / no permission
+    ---@return FocusedFrame|nil nil when there is no focused window / no permission
     function ctx.window.frame()          return adapter.focusedWindowFrame() end
     ---@return string|nil
     function ctx.window.title()          return adapter.focusedWindowTitle() end
@@ -476,6 +514,12 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     -- so no spurious focus events; see adapter.raiseWindow). Window Deck keeps the
     -- deck above non-deck windows with this. Ids valid only until the next list().
     function ctx.window.raise(id) return adapter.raiseWindow(id) end
+    -- Bring EVERY window of a running app (by bundle id) above other apps'
+    -- windows, keeping their order among themselves, the way Cmd-Tab does: one
+    -- call, never a per-window raise pass. Activates the app. False if not running.
+    ---@param bundleID string
+    ---@return boolean
+    function ctx.window.frontApp(bundleID) return adapter.frontAppWindows(bundleID) end
     -- Subscribe to focused-window changes (within-app switches app activation
     -- can't see). Scope-tracked; fn() is a bare pulse -- re-list to see who's
     -- focused now. Needs Accessibility.
@@ -497,9 +541,22 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     function ctx.window.focusedWid() return adapter.focusedWindowWid() end
     -- Undo the most-recent window LAYOUT change (single-step): restore every window
     -- a snap / screen-swap / deck move just repositioned, and the pointer with them.
-    -- Returns the count restored (0 = nothing to undo). Powers window_rewind.
-    ---@return integer restored windows (0 = nothing to undo)
+    -- Returns the count restored and the count that REFUSED the move back; 0, 0 is
+    -- nothing to undo. When every window refused, the undo stays pending, so the
+    -- same call can be retried. Powers window_rewind.
+    ---@return integer restored windows moved back
+    ---@return integer refused windows still open that did not take the move back
     function ctx.window.undoLast() return window_ops.undoLast() end
+    --- The key that undoes the last window change, for a message to name
+    --- ("⌃⌥⌘Z"), or nil when Window Rewind is off or its undo is unbound.
+    ---@return string?
+    function ctx.window.undoShortcut() return window_ops.undoShortcut() end
+    -- Keep every window move from now until the handle stops in ONE undo step --
+    -- for an action that places a window in several steps (Window Grid moves it on
+    -- each cell key), so undo puts it back where it was before the action rather
+    -- than one step earlier. Scope-tracked: disabling the feature releases it.
+    ---@return Handle
+    function ctx.window.holdUndoGroup() return track(window_ops.holdUndoGroup()) end
     -- Turn window-layout history recording on/off. window_rewind's start/stop calls
     -- this so the recording cost is paid only while that feature is enabled.
     function ctx.window.enableHistory(on) window_ops.setHistoryEnabled(on) end
@@ -616,8 +673,7 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
         if not arb then return deny("lost the arbitration race") end
         arb = track(arb)   -- scope-tracked: teardown must be able to free the slot
 
-        local h
-        h = ctx.askChoice {
+        ctx.askChoice {
             title = ctx.t("window.modeBusy", "%1$s is using this screen", busy),
             infos = { ctx.t("window.modeBusyInfo",
                 "%1$s needs this screen to itself. Quitting %2$s puts its windows back "
@@ -627,7 +683,6 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
                 { id = "cancel", label = ctx.t("window.modeBusyCancel", "Cancel") },
             },
             onChoose = function(choice)
-                if h then h.stop() end
                 if choice ~= "quit" then
                     arb.stop()
                     return deny(busy .. " keeps the screen (cancelled)")
@@ -679,7 +734,7 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     function ctx.dataDir()                return adapter.dataDir() end
     function ctx.homeDir()                return adapter.homeDir() end
     function ctx.mkdir(path)              return adapter.mkdir(path) end
-    function ctx.removeSubdir(base, rel)  return adapter.removeSubdir(base, rel) end
+    function ctx.removeSubdir(base, rel, headers) return adapter.removeSubdir(base, rel, headers) end
     function ctx.fileRead(path)           return adapter.fileRead(path) end
     function ctx.fileWrite(path, text)    return adapter.fileWrite(path, text) end
     function ctx.fileAppend(path, line)   return adapter.fileAppend(path, line) end
@@ -694,6 +749,32 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
     -- on the marker this sets.
     function ctx.pasteboardWriteConcealed(text) adapter.pasteboardWriteConcealed(text) end
     function ctx.pasteboardInfo()      return adapter.pasteboardInfo() end
+    -- Check the generation on both sides of a possibly lazy pasteboard read.
+    -- Pollers and selection capture skip unchanged or marked text without reading it.
+    function ctx.pasteboardSnapshot(previous, allowConcealed)
+        local info = adapter.pasteboardInfo()
+        if not info or info.change == previous then return end
+        if info.concealed and not allowConcealed then return nil, info end
+        local text = adapter.pasteboardRead()
+        local after = adapter.pasteboardInfo()
+        if after and after.change == info.change and after.concealed == info.concealed then
+            return text, info
+        end
+    end
+
+    -- A timer, chooser or network reply can outlive the paste destination.
+    -- Window IDs are zero when Accessibility cannot resolve the target.
+    function ctx.pasteTarget()
+        -- The cross-process window query can block. Discard the entire sample
+        -- if the clipboard or front app changed while waiting for it.
+        local before = adapter.pasteboardInfo()
+        local app = ctx.frontmostAppInfo().bundleId
+        local wid = ctx.window.focusedWid()
+        if not before or app ~= ctx.frontmostAppInfo().bundleId then return nil end
+        local after = adapter.pasteboardInfo()
+        if not after or after.change ~= before.change then return nil end
+        return { app = app, wid = wid, change = after.change }
+    end
 
     -- network / files / wallpaper -----------------------------------------------
     -- ASYNC ONE-SHOTS, all scope-tracked. Each returns a handle whose stop()
@@ -787,6 +868,15 @@ function M.make(m, resolveTrigger, extra, confirmFlash)
             .. "grant only on relaunch.",
             m.name or m.id, ctx.appName))
         return false
+    end
+
+    function ctx.canPaste(target)
+        if not inputAllowed() or not target or target.app == "" or target.wid == 0 then
+            return false
+        end
+        local current = ctx.pasteTarget()
+        return current ~= nil and target.change == current.change
+            and target.app == current.app and target.wid == current.wid
     end
 
     function ctx.keyStroke(mods, key)

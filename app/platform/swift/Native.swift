@@ -30,10 +30,13 @@ final class Native {
     var scrims: [Int32: ScrimPanel] = [:]
     var deckWidgets: [Int32: DeckWidgetPanel] = [:]
     var fanWidgets: [Int32: FanWidgetPanel] = [:]
+    var roomPanels: [Int32: RoomPanel] = [:]
     var progresses: [Int32: ProgressPanel] = [:]
     var askTexts: [Int32: AskTextPanel] = [:]
+    var chats: [Int32: ChatPanel] = [:]
     var widgets: [Int32: UsageWidgetPanel] = [:]
     var mouseLocator: MouseLocatorPanel?
+    var pasteboardOverride: NSPasteboard?
 
     // Window listing cache (rebuilt each list_windows; used by Native+Windows).
     // The CGWindowID rides along so focus_window can target the exact window via
@@ -98,8 +101,10 @@ final class Native {
         scrims[id] = nil
         deckWidgets[id] = nil
         fanWidgets[id] = nil
+        roomPanels[id] = nil
         progresses[id] = nil
         askTexts[id] = nil
+        chats[id] = nil
         widgets[id] = nil
     }
 
@@ -167,6 +172,8 @@ final class Native {
             "ask_windows":  { L in MainActor.assumeIsolated { Native.shared.askWindows(L) } },
             "ask_text":     { L in MainActor.assumeIsolated { Native.shared.askText(L) } },
             "ask_text_dismiss": { L in MainActor.assumeIsolated { Native.shared.askTextDismiss(L) } },
+            "chat_show":    { L in MainActor.assumeIsolated { Native.shared.chatShow(L) } },
+            "chat_set_messages": { L in MainActor.assumeIsolated { Native.shared.chatSetMessages(L) } },
             "outline_show":      { L in MainActor.assumeIsolated { Native.shared.outlineShow(L) } },
             "outline_set_frame": { L in MainActor.assumeIsolated { Native.shared.outlineSetFrame(L) } },
             "outline_set_style": { L in MainActor.assumeIsolated { Native.shared.outlineSetStyle(L) } },
@@ -194,6 +201,7 @@ final class Native {
             "fan_widget_show":      { L in MainActor.assumeIsolated { Native.shared.fanWidgetShow(L) } },
             "fan_widget_set":       { L in MainActor.assumeIsolated { Native.shared.fanWidgetSet(L) } },
             "fan_widget_reanchor":  { L in MainActor.assumeIsolated { Native.shared.fanWidgetReanchor(L) } },
+            "room_panel_show":      { L in MainActor.assumeIsolated { Native.shared.roomPanelShow(L) } },
             "progress_show": { L in MainActor.assumeIsolated { Native.shared.progressShow(L) } },
             "progress_set":  { L in MainActor.assumeIsolated { Native.shared.progressSet(L) } },
             "usage_widget_show": { L in MainActor.assumeIsolated { Native.shared.usageWidgetShow(L) } },
@@ -269,6 +277,7 @@ final class Native {
             // apps / urls
             "open_url":     { L in MainActor.assumeIsolated { Native.shared.openUrl(L) } },
             "activate_app": { L in MainActor.assumeIsolated { Native.shared.activateApp(L) } },
+            "front_app_windows": { L in MainActor.assumeIsolated { Native.shared.frontAppWindows(L) } },
             "launch_or_focus_app": { L in MainActor.assumeIsolated { Native.shared.launchOrFocusApp(L) } },
             "focus_browser_tab": { L in MainActor.assumeIsolated { Native.shared.focusBrowserTab(L) } },
             "focus_safari_tab":  { L in MainActor.assumeIsolated { Native.shared.focusSafariTab(L) } },
@@ -319,11 +328,12 @@ final class Native {
 
     func appendLogLine(_ msg: String) {
         let now = Date()
-        let day = Native.dayFormatter.string(from: now)
+        let day = Native.dailyLogName(for: now)
         // Keyed on the DAY alone, never on `logHandle == nil`. A failed open
-        // leaves the handle nil, so the nil test re-entered this branch for every
-        // later line -- a createDirectory plus a full-directory pruneOldLogs scan
-        // per log line, on a path features call freely. One attempt per day.
+        // leaves the handle nil, so a nil test would re-enter this branch for
+        // every later line -- a createDirectory plus a full-directory
+        // pruneOldLogs scan per log line, on a path features call freely. One
+        // attempt per day.
         // Every FileHandle call here is the THROWING Swift form. The bridged ObjC
         // family -- closeFile / seekToEndOfFile / write(_:) -- raises
         // NSFileHandleOperationException, which Swift cannot catch, so a full
@@ -335,24 +345,24 @@ final class Native {
             logHandle = nil
             try? FileManager.default.createDirectory(at: Native.logsDir,
                                                      withIntermediateDirectories: true)
-            let path = Native.logsDir.appendingPathComponent(day + ".log").path
-            if !FileManager.default.fileExists(atPath: path) {
-                FileManager.default.createFile(atPath: path, contents: nil)
-            }
-            logHandle = FileHandle(forWritingAtPath: path)
-            _ = try? logHandle?.seekToEnd()
+            let path = Native.logsDir.appendingPathComponent(day).path
+            // O_APPEND: the kernel puts every write at the file's CURRENT end.
+            // Another process writes this same file too (a dev build next to an
+            // installed one, `swift test` next to the running app), so a handle
+            // that remembered its own offset would overwrite that process's
+            // lines. O_CREAT makes the day's file on its first line.
+            let fd = Darwin.open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+            let openError = fd < 0 ? String(cString: strerror(errno)) : ""
+            logHandle = fd >= 0 ? FileHandle(fileDescriptor: fd, closeOnDealloc: true) : nil
             logDay = day
-            // One attempt per day, keyed on the DAY alone: keyed on
-            // `logHandle == nil` a failed open re-entered this branch for every
-            // later line, costing a createDirectory plus a full-directory
-            // pruneOldLogs scan each time. The cost is that today's file then
-            // stays dead until midnight, so SAY SO on the way past -- an empty
-            // daily log otherwise reads as "the automation never fired", which
-            // sends the next investigation down the wrong path entirely.
+            // The cost of one attempt per day is that today's file then stays
+            // dead until midnight, so SAY SO on the way past -- an empty daily
+            // log otherwise reads as "the automation never fired", which sends
+            // the next investigation down the wrong path entirely.
             if logHandle == nil {
-                NSLog("[hammerdeck] daily log unavailable at %@ -- "
+                NSLog("[hammerdeck] daily log unavailable at %@ (%@) -- "
                       + "this day's file stays empty until midnight; stdout still has everything",
-                      path)
+                      path, openError)
             }
             Native.pruneOldLogs()   // retention rides the day rollover
         }
@@ -362,17 +372,44 @@ final class Native {
 
     /// Keep the newest `keep` daily log files; logging is always-on (clues
     /// must exist BEFORE a bug is noticed), so retention is what bounds it.
-    nonisolated static func pruneOldLogs(keep: Int = 14) {
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(atPath: logsDir.path) else { return }
-        let logs = files.filter { $0.hasSuffix(".log") }.sorted()   // name order = date order
+    nonisolated static func pruneOldLogs(keep: Int = 14, in dir: URL = logsDir) {
+        let logs = dailyLogNames(in: dir)
         guard logs.count > keep else { return }
         for f in logs.prefix(logs.count - keep) {
-            try? fm.removeItem(at: logsDir.appendingPathComponent(f))
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
         }
     }
 
-    private static let dayFormatter: DateFormatter = {
+    /// The daily log files in `dir` -- `<year>-<month>-<day>.log`, in whatever
+    /// calendar and digits the user's locale wrote them -- oldest first by
+    /// MODIFICATION time, never by name. Name order is not date order: the
+    /// names follow the user's calendar, so a Buddhist-calendar `2569-...` sorts
+    /// past every Gregorian `2026-...`, and a calendar switch leaves the old
+    /// files sorting above or below the new ones. By name, read_log would serve
+    /// a stale file and retention would delete the one being written. The file
+    /// Hammerdeck is writing is the one modified last; an old log someone edits
+    /// or touches wins only until the next line lands. Other `*.log` files are
+    /// not daily logs and are left out.
+    nonisolated static func dailyLogNames(in dir: URL = logsDir) -> [String] {
+        let fm = FileManager.default
+        let names = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter {
+            $0.range(of: #"^\d{4}-\d{2}-\d{2}\.log$"#, options: .regularExpression) != nil
+        }
+        let dated = names.map { name -> (name: String, modified: Date) in
+            let attrs = try? fm.attributesOfItem(atPath: dir.appendingPathComponent(name).path)
+            return (name, attrs?[.modificationDate] as? Date ?? .distantPast)
+        }
+        return dated.sorted {
+            $0.modified != $1.modified ? $0.modified < $1.modified : $0.name < $1.name
+        }.map(\.name)
+    }
+
+    /// The daily log file name for `date`, e.g. `2026-09-26.log`.
+    nonisolated static func dailyLogName(for date: Date = Date()) -> String {
+        dayFormatter.string(from: date) + ".log"
+    }
+
+    nonisolated private static let dayFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f
     }()
     private static let timeFormatter: DateFormatter = {

@@ -1,6 +1,7 @@
 {
   "name": "窗口贴靠",
-  "description": "用键盘摆放聚焦窗口：抛到下一个显示器时指针一同跟去，贴靠到一半，在最大化与 75% 之间切换，或落到你保存的矩形位置；另可把两台显示器上的窗口一次性互换。截至 macOS 26，系统始终没有把窗口移到另一台显示器的快捷键；在 Sequoia 的一半与四分之一分屏之外，这里还多出 75% 切换、你自己的位置预设，以及可用窗口回退撤销——而且 macOS 13 起就能用。",
+  "description": "用键盘摆放聚焦窗口：抛到下一个显示器时指针一同跟去，贴靠到一半，在最大化与 75% 之间切换，或落到你保存的矩形位置；另有跨显示器的一键操作：互换两台显示器上的窗口，或把一个 App 的窗口铺到所有显示器上。截至 macOS 26，系统始终没有把窗口移到另一台显示器的快捷键；在 Sequoia 的一半与四分之一分屏之外，这里还多出 75% 切换、你自己的位置预设，以及可用窗口回退撤销——而且 macOS 13 起就能用。",
+  "summary": "吸附窗口，跨显示器移动。",
   "action.left.label": "左半屏",
   "action.left.description": "将聚焦窗口移到屏幕的左半部分。",
   "action.left.mnemonic": "Hyper+← — 箭头指向那条边",
@@ -24,6 +25,11 @@
   "action.screen_prev.mnemonic": "Hyper+[ — [ 向后退到上一个屏幕",
   "action.swap_screens.label": "在显示器之间交换窗口",
   "action.swap_screens.description": "把你当前所在显示器的所有窗口与另一台显示器的窗口互换 -- 两边各自搬到对方，按比例缩放。三台及以上显示器时会先询问与哪台交换。最小化和全屏窗口保持不动。",
+  "action.spread_app.label": "把此 App 铺到所有显示器",
+  "action.spread_app.description": "把最前面那个 App 的窗口平均分到你的各台显示器上，再把每台显示器上的这些窗口并排排成大小相近的网格。换显示器的窗口尽量少，每个都去往最近的有空位的显示器；每个窗口占据离原位置最近的格子，随后这些窗口会被提到最前面。最小化和全屏窗口保持不动。只有一台显示器时，这些窗口就地并排排好。",
+  "action.spread_app.mnemonic": "Hyper+S — S 即 spread（铺开）",
+  "action.spread_apps.label": "把多个 App 铺到所有显示器…",
+  "action.spread_apps.description": "先选一个或多个 App，再把每个 App 的窗口各自平均分到你的各台显示器上，方式与“把此 App 铺到所有显示器”相同。",
 
   "option.presets.label": "自定义摆放",
   "option.presets.hint": "设计一个窗口矩形，并把它绑定到你自己的快捷键。",
@@ -31,5 +37,16 @@
   "alert.oneScreen": "只有一个屏幕",
   "swap.pickTitle": "交换哪两台显示器？",
   "swap.pickPrompt": "选择要交换的两台显示器。默认选中你当前所在的那台 -- 两台都可更改。",
-  "swap.pickVerb": "交换"
+  "swap.pickVerb": "交换",
+  "spread.already": "窗口已经平均分布在各台显示器上",
+  "spread.alreadyOne": "窗口已经并排排好",
+  "spread.fewWindows": "%s 的窗口不到两个，无需铺开",
+  "spread.thisApp": "此 App",
+  "spread.noApps": "没有哪个 App 有两个或更多窗口可以铺开",
+  "spread.pickTitle": "要把哪些 App 铺到所有显示器？",
+  "spread.pickTitleOne": "要把哪些 App 的窗口并排排好？",
+  "spread.pickVerb": "铺开",
+  "spread.tightUndo": "铺得比较挤：一台显示器上有 %1$d 个窗口。按 %2$s 可撤销。",
+  "spread.tight": "铺得比较挤：一台显示器上有 %d 个窗口。",
+  "spread.count": { "one": "%d 个窗口", "other": "%d 个窗口" }
 }

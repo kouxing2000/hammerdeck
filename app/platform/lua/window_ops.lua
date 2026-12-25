@@ -43,15 +43,28 @@ local M = {}
 -- off, and the through-registry T24b test would not catch it. If you ever add
 -- such a path, call window_ops.configure() explicitly there.
 local pointerFollowEnabled = function() return false end
+-- nil (name no key) until wired, for the same reason: a message never promises
+-- an undo nobody wired.
+local undoShortcut = function() return nil end
 
 --- Composition-root wiring. Called once at boot by the registry.
----@param opts {pointerFollowEnabled: fun(): boolean} predicate for the live
----            pointer_follows_window enabled-state.
+---@param opts {pointerFollowEnabled: (fun(): boolean)?, undoShortcut: (fun(): string?)?}
+---            the live pointer_follows_window enabled-state, and window_rewind's
+---            live undo shortcut.
 function M.configure(opts)
     if opts and opts.pointerFollowEnabled then
         pointerFollowEnabled = opts.pointerFollowEnabled
     end
+    if opts and opts.undoShortcut then
+        undoShortcut = opts.undoShortcut
+    end
 end
+
+--- The shortcut that undoes the last window change, as menu glyphs ("⌃⌥⌘Z"),
+--- or nil when Window Rewind is off or its undo has no key -- so a message names
+--- a key only when pressing it would work.
+---@return string?
+function M.undoShortcut() return undoShortcut() end
 
 --- Move the focused window to frame `f`. When pointer-follow is on AND the
 --- pointer was inside the window being moved, carry it to the same relative spot.
@@ -107,9 +120,15 @@ function M.setFrameFor(id, f, norecord)
 end
 
 --- Restore the most-recent window layout change (single-step). Returns the count
---- of windows moved back.
+--- of windows moved back, and the count that refused the move back.
 ---@return integer restored
+---@return integer refused
 function M.undoLast() return history.undoLast() end
+
+--- Keep a multi-step placement in ONE undo group until the handle stops (see
+--- window_history.holdGroup).
+---@return { stop: fun() }
+function M.holdUndoGroup() return history.holdGroup() end
 
 --- Turn window-layout history recording on/off (window_rewind toggles this).
 ---@param on boolean

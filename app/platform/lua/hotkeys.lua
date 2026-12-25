@@ -8,8 +8,10 @@ local hotkeys = {}
 -- hotkey trigger that opened it -- so rebinding the trigger retargets the
 -- release automatically, with no separate option to keep in sync. Prefers
 -- alt, then cmd / ctrl / shift among the trigger's modifiers. Returns nil
--- when `spec` is not a hotkey (e.g. the action was fired from the menubar);
--- the caller then picks with Enter instead of on key-release.
+-- when `spec` is not a hotkey (a chord, or no binding); the caller then picks
+-- with Enter instead of on key-release. Callers pass the action's BOUND
+-- trigger, so a menubar fire of a hotkey-bound action still gets a modifier:
+-- whether it is held when the action fires is what tells the two apart.
 local MOD_PRIORITY = { "alt", "cmd", "ctrl", "shift" }
 
 -- Long aliases fold to their short names (triggers.validate blesses both, and
@@ -23,6 +25,29 @@ local MOD_PRIORITY = { "alt", "cmd", "ctrl", "shift" }
 -- very collision it exists to catch.
 hotkeys.CANON_MOD = { command = "cmd", option = "alt", control = "ctrl" }
 local CANON_MOD = hotkeys.CANON_MOD
+
+-- Canonical menu order (⌃ ⌥ ⇧ ⌘), the same as KeyGlyphs.modifiers on the Swift side.
+local MOD_GLYPHS = { { "ctrl", "⌃" }, { "alt", "⌥" }, { "shift", "⇧" }, { "cmd", "⌘" } }
+
+--- Modifier config names -> their Mac glyphs, in menu order: { "cmd", "alt" } -> "⌥⌘".
+--- The ONE way Lua turns a modifier into text a user reads: a Mac keyboard labels the
+--- key ⌥ / option, so the config name ("alt") in a hint or a settings row reads as a
+--- Windows word. Accepts the long aliases too (option, command, control). Unknown
+--- names render nothing rather than leaking a raw word.
+---@param mods string[]|nil modifier config names
+---@return string glyphs, "" for none
+function hotkeys.modGlyphs(mods)
+    local has = {}
+    for _, m in ipairs(mods or {}) do
+        local c = tostring(m):lower()
+        has[CANON_MOD[c] or c] = true
+    end
+    local s = ""
+    for _, g in ipairs(MOD_GLYPHS) do
+        if has[g[1]] then s = s .. g[2] end
+    end
+    return s
+end
 
 function hotkeys.cycleModifier(spec)
     if not (spec and spec.type == "hotkey") then return nil end

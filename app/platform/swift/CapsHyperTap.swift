@@ -1,5 +1,6 @@
 import AppKit
-import Carbon.HIToolbox   // kVK_F18
+import Carbon.HIToolbox   // kVK_F18, IsSecureEventInputEnabled
+import Combine
 import CoreGraphics
 import IOKit
 import IOKit.hidsystem    // IOHID{Get,Set}ModifierLockState, kIOHIDCapsLockState
@@ -22,8 +23,16 @@ import IOKit.hidsystem    // IOHID{Get,Set}ModifierLockState, kIOHIDCapsLockStat
 /// `disable()` reverses both -- a toggle-off or clean quit restores plain Caps
 /// (the willTerminate hook calls disable()). The hidutil remap is session-only
 /// (gone after a reboot) but DOES outlive a crash/force-kill: Caps stays a dead
-/// key until the next launch, where apply() reconciles it (re-enables the tap,
-/// or clears the remap when the pref is now off).
+/// key until a copy with the grant turns the feature on again (at launch or
+/// from the toggle), or until a reboot.
+///
+/// The remap is SHARED, not ours: `UserKeyMapping` is one list per login,
+/// shared with the user's own remapping tools and with every other running copy
+/// of Hammerdeck -- and a dev build and an installed one read different defaults
+/// domains, so they disagree about this pref. So only the process that APPLIED
+/// the remap ever clears it: a launch with the pref off, or without the grant,
+/// writes nothing. Clearing at launch to "reconcile" would also clear a live
+/// remap another running copy owns, and every remap the user made themselves.
 ///
 /// Needs the Accessibility grant (a tap that REWRITES events). The host owns the
 /// AX onboarding already (Native+Windows axTrusted/axPrompt); the caller
@@ -34,12 +43,20 @@ import IOKit.hidsystem    // IOHID{Get,Set}ModifierLockState, kIOHIDCapsLockStat
 /// for a head-inserted .cgSessionEventTap, but it is empirical. Bind Hyper+Space
 /// (command_palette) and confirm Caps+Space opens the palette.
 @MainActor
-final class CapsHyperTap {
+final class CapsHyperTap: ObservableObject {
     static let shared = CapsHyperTap()
     private init() {}
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var secureInputTimer: Timer?
+    @Published private(set) var isPausedForSecureInput = false
+    /// The app in FRONT when Secure Input came on -- the only thing macOS records
+    /// (`kCGSSessionSecureInputPID`), and NOT necessarily the app that turned it
+    /// on: measured, a background process enabling it is recorded as whatever app
+    /// was frontmost. So the copy says "came on while X was in front", never
+    /// "X holds it". nil when Secure Input is off or the PID is not an app.
+    @Published private(set) var secureInputFrontApp: String?
     fileprivate var f18Held = false
     // Double-tap detection (timestamps are CGEvent nanoseconds since boot).
     fileprivate var f18DownTimestamp: UInt64 = 0
@@ -68,20 +85,40 @@ final class CapsHyperTap {
 
     var isEnabled: Bool { tap != nil }
 
+    static var secureInputPauseTitle: String {
+        Strings.t("hyper.secure_input_paused", default: "Caps as Hyper paused by Secure Input")
+    }
+
+    /// What still works, and what ends the pause. Secure Input starves every
+    /// keyboard event tap but not Carbon `RegisterEventHotKey`, which is what
+    /// HotkeyCenter and ChordCenter use -- so the real ⌘⌥⌃ chord keeps firing.
+    /// It does NOT promise the pause ends by itself: an app can hold Secure
+    /// Input for hours (Terminal's Secure Keyboard Entry, a leaky password field).
+    var secureInputPauseHelp: String {
+        guard let app = secureInputFrontApp else {
+            return Strings.t("hyper.secure_input_help",
+                             default: "Hyper shortcuts still work if you press ⌘⌥⌃ yourself. Caps comes back once Secure Input ends: leave the password field, or turn off Secure Keyboard Entry in the app using it.")
+        }
+        return String(format: Strings.t("hyper.secure_input_help_app",
+                                        default: "Secure Input came on while %@ was in front. Hyper shortcuts still work if you press ⌘⌥⌃ yourself. Caps comes back once Secure Input ends: leave the password field, or turn off Secure Keyboard Entry in the app using it."),
+                      app)
+    }
+
+    /// Caps is down right now, acting as Hyper. The live modifier state never
+    /// shows ⌘⌥⌃ for it -- the tap ORs them onto the OTHER keys' events -- so a
+    /// "still held?" probe has to ask here (Native+Input.isModifierHeld).
+    var isHyperHeld: Bool { tap != nil && f18Held }
+
     /// Start the tap, then remap Caps→F18. Returns false when the tap cannot be
     /// created (no Accessibility grant) -- the caller then prompts and re-applies.
     ///
-    /// TAP FIRST, REMAP SECOND, and nothing here depends on the other order: the
-    /// tap filters on `f18KeyCode`, so it does not care whether Caps is producing
-    /// F18 yet. Remapping first meant the denied-grant path had to undo it, which
-    /// put two `hidutil property --set` writes back to back -- and hidutil is
-    /// last-writer-wins on that property. `tapCreate` returns in microseconds, so
-    /// the two children started together and the scheduler decided the outcome:
-    /// when the "on" write landed last, Caps was left remapped to F18 with NO tap
-    /// running -- a dead key until the next launch reconciles it, re-run on every
-    /// launch for a user who has the preference on and the grant off. The blocking
-    /// `waitUntilExit()` in `remapCapsToF18` was the only thing serializing them.
-    /// This ordering removes the pair, so the wait is no longer load-bearing.
+    /// TAP FIRST, REMAP SECOND: the tap filters on `f18KeyCode`, so it does not
+    /// care whether Caps is producing F18 yet, and a denied grant then has no remap
+    /// to undo. The other order would put two `hidutil property --set` writes back
+    /// to back, and they race: the property is last-writer-wins and
+    /// `spawnHidutilRemap` does not wait, so when the "on" write landed last Caps
+    /// would be left as F18 with no tap -- a dead key, on every launch for a user
+    /// with the preference on and the grant off.
     @discardableResult
     func enable() -> Bool {
         guard tap == nil else { return true }
@@ -95,16 +132,9 @@ final class CapsHyperTap {
             options: .defaultTap, eventsOfInterest: CGEventMask(mask),
             callback: capsHyperCallback, userInfo: refcon)
         else {
-            // Denied (no grant). This process remapped nothing, but a PREVIOUS
-            // one may have: the remap is session state that survives a crash,
-            // a force quit and a killed host (see the class header), and this
-            // launch is the reconcile. Without this clear, a user whose grant
-            // went away -- the install-location move re-signs the bundle, and
-            // TCC keys on the signature -- gets a dead Caps key for the whole
-            // session, every session. Safe against the write race the ordering
-            // above exists to prevent: this branch and the one below are
-            // mutually exclusive, so `enable()` still issues at most one write.
-            Self.remapCapsToF18(false)
+            // Denied (no grant): write nothing. A remap already in place may
+            // belong to another running copy (see the class header).
+            Native.shared.seamLog("Caps tap denied (no Accessibility grant) -- hidutil remap left as is")
             return false
         }
         Self.remapCapsToF18(true)
@@ -113,10 +143,24 @@ final class CapsHyperTap {
         source = src
         CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
+        refreshSecureInputStatus()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshSecureInputStatus() }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        secureInputTimer = timer
         return true
     }
 
     func disable() {
+        secureInputTimer?.invalidate()
+        secureInputTimer = nil
+        if isPausedForSecureInput { isPausedForSecureInput = false }
+        if secureInputFrontApp != nil { secureInputFrontApp = nil }
+        // The tap exists exactly when this process issued the remap write (enable()
+        // sets both together), so it is also the ownership test for the clear.
+        let applied = tap != nil
         if let port = tap {
             CGEvent.tapEnable(tap: port, enable: false)
             if let src = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
@@ -128,7 +172,44 @@ final class CapsHyperTap {
         usedAsModifier = false
         lastTapTimestamp = 0
         cancelAndHideLegend()
-        Self.remapCapsToF18(false)
+        if applied { Self.remapCapsToF18(false) }
+    }
+
+    private func refreshSecureInputStatus() {
+        let paused = IsSecureEventInputEnabled()
+        // Re-read on every paused tick, not only on the edge: the PID is a separate
+        // registry value with no promise it lands by the time the flag reads true,
+        // so a single read at the edge could miss it for the whole pause.
+        // Set BEFORE the pause flag, whose subscribers render the help text.
+        let front = paused ? Self.secureInputFrontAppName() : nil
+        if front != secureInputFrontApp { secureInputFrontApp = front }
+        guard paused != isPausedForSecureInput else { return }
+        if paused {
+            // Secure Input can hide the key-up for a Caps hold in progress.
+            f18Held = false
+            lastTapTimestamp = 0
+            cancelAndHideLegend()
+        }
+        isPausedForSecureInput = paused
+        Native.shared.seamLog("Caps Hyper Secure Input active: \(paused)"
+                              + (paused ? ", front app at the time: \(front ?? "unknown")" : ""))
+    }
+
+    /// The console session's `kCGSSessionSecureInputPID`, as an app name. It lives
+    /// on the registry ROOT (`IOService:/` does not carry `IOConsoleUsers`), one
+    /// entry per login session, so pick this user's. A kernel registry read, not
+    /// IPC to another process -- safe on the 1s poll.
+    private static func secureInputFrontAppName() -> String? {
+        let root = IORegistryGetRootEntry(kIOMainPortDefault)
+        guard root != 0 else { return nil }
+        defer { IOObjectRelease(root) }
+        guard let users = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString,
+                                                          kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [[String: Any]],
+              let mine = users.first(where: { ($0["kCGSSessionUserIDKey"] as? Int) == Int(getuid()) }),
+              let pid = (mine["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value, pid > 0
+        else { return nil }
+        return NSRunningApplication(processIdentifier: pid)?.localizedName
     }
 
     /// Re-arm after the system parks the tap (timeout / heavy input burst).
@@ -270,10 +351,15 @@ final class CapsHyperTap {
 
     // MARK: hidutil Caps <-> F18 remap (per-session, reversible)
 
+    /// Where every remap write goes: `spawnHidutilRemap` in the app. A test swaps
+    /// it to record the writes instead of remapping the machine's real keyboard.
+    static var remapCapsToF18: @MainActor (Bool) -> Void = spawnHidutilRemap
+
     /// Caps Lock HID usage 0x700000039 -> F18 usage 0x70000006D (on), or clear
     /// the whole UserKeyMapping (off). NOTE: hidutil --set replaces the entire
-    /// mapping list, so toggling this off also clears any other hidutil key
-    /// remaps -- acceptable for this single-author app, which owns the Caps remap.
+    /// mapping list, so either write also replaces any other hidutil remap the
+    /// user has -- which is why only the process that applied ours clears it
+    /// (class header). Turning the feature on still replaces them.
     ///
     /// LAUNCH-AND-FORGET, and deliberately NOT on `Native+Process.runProcessCore`
     /// despite being a spawn: nothing reads its stdout, stderr or exit status, so
@@ -284,16 +370,14 @@ final class CapsHyperTap {
     /// `posix_spawn` has already happened when `run()` returns, so it finishes
     /// after this process is gone.
     ///
-    /// The unbounded `waitUntilExit()` is gone: on the main thread with no ceiling
-    /// it was the freeze class the seam rules forbid. It was also, quietly, the
-    /// only thing serializing two writes to a last-writer-wins property. Two
-    /// things replace it. Within `enable()`, the ordering -- see its own note.
-    /// ACROSS calls, the fact that `CapsHyperPreference.apply()` calls `enable()`
-    /// or `disable()`, never both, and `willTerminate` calls `disable()` alone;
-    /// so the only remaining gap between two writes is a human toggling the
-    /// preference, which is orders of magnitude longer than one hidutil run.
-    /// A caller that ever issued both back to back would need the wait back.
-    private static func remapCapsToF18(_ on: Bool) {
+    /// No `waitUntilExit()`: on the main thread with no ceiling that is the freeze
+    /// class the seam rules forbid. So nothing here serializes two writes to this
+    /// last-writer-wins property, and no caller may issue two back to back. Within
+    /// `enable()`, the ordering avoids a pair (see its note). ACROSS calls,
+    /// `CapsHyperPreference.apply()` calls `enable()` or `disable()`, never both,
+    /// and `willTerminate` calls `disable()` alone, so the gap between two writes
+    /// is a human toggling the preference -- far longer than one hidutil run.
+    private static func spawnHidutilRemap(_ on: Bool) {
         let mapping = on
             ? #"{"UserKeyMapping":[{"HIDKeyboardModifierMappingSrc":0x700000039,"HIDKeyboardModifierMappingDst":0x70000006D}]}"#
             : #"{"UserKeyMapping":[]}"#
@@ -311,7 +395,8 @@ final class CapsHyperTap {
             // Discarding this was silent in both directions, and the OFF one is
             // the expensive silence: the tap is torn down believing Caps is a
             // plain key again, when it is still remapped to F18 -- a DEAD key
-            // until the next launch reconciles it. Say which direction failed.
+            // until the feature is turned on again, or a reboot. Say which
+            // direction failed.
             Native.shared.seamLog("hidutil Caps remap (\(on ? "on" : "off")) did not spawn: "
                                   + error.localizedDescription)
         }

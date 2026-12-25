@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """The Homebrew cask in kouxing2000/homebrew-tap: read it, and point it at a build.
 
-The cask follows PRODUCTION, never GitHub's "Latest" release. A notarized tag
-becomes Latest the moment release.yml publishes it, while the build is still
-only on the beta channel, so anything keyed off Latest would hand
-`brew install` a beta. The bump therefore runs from publish.yml's production
+The cask follows PRODUCTION. The bump runs from publish.yml's production
 path -- the same event that moves the download page -- and feed-watch.py holds
 the cask to the live feed's default-channel item every day, which catches a
 bump that failed or never ran.

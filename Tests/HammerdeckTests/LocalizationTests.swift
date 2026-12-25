@@ -78,6 +78,8 @@ final class LocalizationTests: XCTestCase {
             // the family keeps every verb checked for a translation -- moving keys
             // into a data table must not quietly exempt them from the gate.
             "rules.verb.": EffectKinds.verbStringKeys,
+            // The built-in rooms' tile names: the set is RoomImage.builtins.
+            "memoryRoom.room.": RoomImage.builtinNameKeys,
         ]
 
         // Every localization call site, then the two shapes we can resolve.

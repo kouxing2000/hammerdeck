@@ -148,6 +148,26 @@ struct HomepageView: View {
                 }
                 .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider()
+                    Button {
+                        NSApp.sendAction(#selector(StatusBarController.reportProblem), to: nil, from: nil)
+                    } label: {
+                        Label(Strings.t("menu.report", default: "Report a Problem…"),
+                              systemImage: "exclamationmark.bubble")
+                            .font(.callout)
+                            .foregroundStyle(.tint)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Strings.t("menu.report", default: "Report a Problem…"))
+                }
+            }
         } detail: {
             switch nav.destination {
             case .home:
@@ -164,7 +184,7 @@ struct HomepageView: View {
             case .timeline:
                 AutomationTimelineView(store: store)
             case .settings:
-                SettingsPane(store: store)
+                SettingsPane(store: store, openPage: { nav.destination = .feature($0) })
             case .feature(let fid):
                 if store.showsPage(fid),
                    let view = FeaturePageRegistry.shared.view(for: fid, store: store) {
@@ -232,7 +252,7 @@ struct DashboardView: View {
     @State private var tipId: String?
     private let tick = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
-    private let columns = [GridItem(.adaptive(minimum: 300, maximum: 460), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 300, maximum: 460), spacing: 16, alignment: .top)]
 
     var body: some View {
         ScrollView {
@@ -240,7 +260,7 @@ struct DashboardView: View {
                 header
                 getStartedCard
                 tipCard
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                     rightNowCard
                     statusCard
                 }
@@ -446,11 +466,11 @@ struct DashboardView: View {
     @ViewBuilder private func tipShortcut(_ f: FeatureInfo) -> some View {
         if f.actions.isEmpty {
             Label(Strings.t("home.always_on", default: "always on"), systemImage: "infinity")
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.secondary)
         } else {
             let glyph = shortcutGlyph(f.actions.first?.trigger)
             if glyph.isEmpty {
-                Text(Strings.t("home.no_shortcut_bound", default: "no shortcut bound")).font(.caption2).foregroundStyle(.tertiary)
+                Text(Strings.t("home.no_shortcut_bound", default: "no shortcut bound")).font(.caption).foregroundStyle(.secondary)
             } else {
                 ShortcutPill(glyph: glyph)
             }
@@ -476,7 +496,7 @@ struct DashboardView: View {
                         Text(item.label).font(.callout).lineLimit(1)
                         Spacer()
                         Text(Self.relative(item.untilNext))
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
                 Button(Strings.t("home.open_timeline", default: "Open Timeline")) { goTo(.timeline) }

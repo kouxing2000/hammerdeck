@@ -277,6 +277,7 @@ struct FeatureInfo: Identifiable {
     let id: String
     let name: String
     let description: String
+    let summary: String?        // concise Gallery benefit; absent on older manifests
     let category: String        // domain tag (text/windows/web/...), shown as a small label
     let icon: String?           // per-feature SF Symbol; nil -> fall back to the category glyph
     let context: String         // WHEN it applies -- the primary grouping axis (FeatureContext)
@@ -318,6 +319,7 @@ struct FeatureInfo: Identifiable {
         self.id = id
         self.name = name
         self.description = dict.str("description")
+        self.summary = (dict["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         self.category = dict.str("category", "general")
         self.icon = (dict["icon"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         self.context = dict.str("context", "anywhere")
@@ -493,6 +495,7 @@ struct RuleFormOptions {
     let effects: [RuleEffectOption]
     let breakerNote: String             // the breaker's rule, localized, with the live limit
     let layoutDisplays: [String]        // currently-connected display names
+    let externalDisplays: [String]      // the connected ones that are not the laptop's own panel
     let layoutPositions: [LayoutPosition]
 
     init(_ dict: [String: Any]) {
@@ -512,8 +515,14 @@ struct RuleFormOptions {
             .compactMap { $0 as? [String: Any] }.compactMap(RuleEffectOption.init) ?? []
         self.breakerNote = dict.str("breakerNote")
         self.layoutDisplays = dict.strArray("layoutDisplays")
+        self.externalDisplays = dict.strArray("externalDisplays")
         self.layoutPositions = (dict["layoutPositions"] as? [Any])?
             .compactMap { $0 as? [String: Any] }
             .compactMap { d in (d["id"] as? String).map { LayoutPosition(id: $0, label: d["label"] as? String ?? $0) } } ?? []
     }
+
+    /// The display a "when a display connects" recipe starts on: the first external
+    /// one, or blank for the user to pick. Never the laptop's own panel -- it never
+    /// connects, so a rule waiting for it would never fire.
+    var connectDisplayDefault: String { externalDisplays.first ?? "" }
 }

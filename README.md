@@ -11,7 +11,7 @@ wrong one on a 49-inch ultrawide -- and across two or three displays there is no
 keyboard shortcut at all, at any macOS version, to send a window to the other
 display or to swap what sits on each.
 
-Hammerdeck puts all of it on keys: **arbitrary grids** (name two corners),
+Hammerdeck puts all of it on keys: **grids** (name two cells, the window spans them),
 **throws and swaps between displays**, a **deck** that keeps every window
 reachable, a **modal layer** for arranging by feel, and **one-key undo** for any
 of it -- each on a hotkey or a **chord** (`cmd+shift+a`, then `b`). Then it does
@@ -23,7 +23,8 @@ a system event**.
 
 It is a native Swift app with a Lua engine inside -- think a focused, miniature
 Hammerspoon -- except you never write Lua. Every feature is a switch, some
-options, and a trigger picker.
+options, and a trigger picker. It grew out of the author's own Hammerspoon
+config and owes Hammerspoon a great deal (see [Third-party](#third-party)).
 
 And it is automation you can **see**: every shortcut press flashes which action
 fired, automated runs can notify you of what happened while you were away, one
@@ -42,7 +43,7 @@ turn it on, and the badge shows the shortcut it is bound to.</em></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="site/assets/demo-deck.gif" alt="Window Deck: one key tiles eight windows across an ultrawide; focusing Chess, then Weather, makes each the large centered hero; the same key puts every window back"><br><b>Window Deck</b> -- one key tiles every window; focus one and it takes the stage.</td>
+    <td width="50%"><img src="site/assets/demo-deck.gif" alt="Window Deck: eight windows tiled across an ultrawide; focusing Chess, then Weather, makes each the large centered hero; the same key puts every window back"><br><b>Window Deck</b> -- pick the windows and they tile; focus one and it takes the stage.</td>
     <td width="50%"><img src="site/assets/demo-grid.gif" alt="Window Grid: cells 1 then 4 put Safari in the left third, 2 then 3 put Calendar across the top right, 5 then 6 put Weather below it; one key then undoes the last move"><br><b>Window Grid</b> -- name two corners, the window fills them. One key undoes it.</td>
   </tr>
   <tr>
@@ -59,12 +60,12 @@ A feature ships **off** unless its row says *on by default* -- those work from a
 
 ### Windows
 
-- **Window Snap** *(on by default)* -- Move the focused window from the keyboard: throw it to the next display and the pointer rides along, snap to a half, toggle maximize/75%, or land on a rectangle you saved -- plus a one-shot swap of two displays' windows. No macOS version through 26 has a display-move shortcut; beyond Sequoia's halves and quarters this adds the 75% toggle, your own placements, and undo through Window Rewind -- from macOS 13.
-- **Window Grid** *(on by default)* -- Precise placement: put the focused window into a grid cell -- or a rectangle spanning several. A hotkey deems the screen a grid (Hyper+9 = 3×3, Hyper+4 = 2×2, Hyper+6 = a 6-cell grid that orients to the screen -- 3×2 wide, 2×3 tall); press a cell to land there, or a second cell down-right of it to fill that rectangle.
+- **Window Snap** *(on by default)* -- Move the focused window from the keyboard: throw it to the next display and the pointer rides along, snap to a half, toggle maximize/75%, or land on a rectangle you saved -- plus one-shot moves across displays: swap two displays' windows, or spread an app's windows over all of them. No macOS version through 26 has a display-move shortcut; beyond Sequoia's halves and quarters this adds the 75% toggle, your own placements, and undo through Window Rewind -- from macOS 13.
+- **Window Grid** *(on by default)* -- Precise placement: put the focused window into a grid cell -- or a rectangle spanning several. A hotkey deems the screen a grid -- one each for 3×3, 2×2, and a 6-cell grid that orients to the screen (3×2 wide, 2×3 tall); press a cell to land there, or a second cell down-right of it to fill that rectangle.
 - **Window Mode** *(on by default)* -- Fine control, one key at a time: a modal keyboard layer for move/resize/corners/center/undo, live until Escape. For arranging by feel without spending a global hotkey on every arrangement.
 - **Window Deck** *(on by default)* -- A focus workflow: tile a screen's windows into a uniform grid; focus any one and it becomes a large centered hero, the rest peeking behind. ⌥Esc drops the hero, then exits.
 - **Window Fan** *(on by default)* -- Every-window switching with zero setup: fan the focused screen's windows against the screen edges so each keeps a full, always-visible edge no other window can cover. Click any one to switch. Turn the rearranging off and nothing on screen moves -- the borders, the list and the switching stay. With it on, the fan declines to run when a screen holds more windows than it can honestly fit, and says how many that is.
-- **Window Rewind** *(on by default)* -- Undo for any window move: one hotkey (Hyper+Z) restores every window a snap, screen-swap, grid, or deck move just repositioned, and returns the pointer with them. Single-step -- it rewinds the most recent change.
+- **Window Rewind** *(on by default)* -- Undo for any window move: one hotkey restores every window a snap, screen-swap, grid, or deck move just repositioned, and returns the pointer with them. Single-step -- it rewinds the most recent change.
 - **Pointer Follows Moved Window** *(on by default)* -- Comfort: when Snap, Window Mode or Grid repositions the focused window, the pointer rides along, keeping its place inside it. Multi-window layouts -- Deck, Fan, and rules -- deliberately leave the pointer where it is.
 
 ### Visibility & Trust
@@ -76,17 +77,18 @@ A feature ships **off** unless its row says *on by default* -- those work from a
 ### Switching & Search
 
 - **Command Palette** -- Fuzzy-search and run any action of any enabled feature from one keystroke. <sub>Reaches: runs other features.</sub>
-- **Window Switcher** -- Searchable Alt-Tab: switch windows across all apps, most recently used first.
+- **Window Switcher** -- Searchable ⌥Tab: switch windows across all apps, most recently used first.
 - **Tab Switcher** -- Searchable switcher across all Chrome + Safari tabs, most recently used first, with favicons. <sub>Reaches: reads browser tabs, network, reads/writes files.</sub>
-- **Quick Sites** -- Jump to a favorite site -- focuses its tab if it's already open, opens it if not. Per site, pick the browser, a Chrome profile, and whether it opens as a standalone app window, a fresh private window, or both. cmd+<number> jumps straight to a row in the picker, and every site is also a menubar row you can give its own shortcut. <sub>Reaches: reads browser tabs, network, reads/writes files.</sub>
+- **Quick Sites** -- Jump to a favorite site -- focuses its tab if it's already open, opens it if not. Per site, pick the browser, a Chrome profile, and whether it opens as a standalone app window, a fresh private window, or both. ⌘<number> jumps straight to a row in the picker, and every site is also a menubar row you can give its own shortcut. <sub>Reaches: reads browser tabs, network, reads/writes files.</sub>
 - **Clipboard History** -- Keeps a searchable history of copied text; pick an entry to paste it. Password-manager entries are never recorded. <sub>Reaches: types keystrokes, reads/writes files.</sub>
 - **App Launcher** -- Launch or focus any installed app from a searchable panel -- found by a plain disk scan, never Spotlight indexing. <sub>Reaches: sees installed apps.</sub>
+- **Memory Room** -- A memory palace for an app's many windows: open the room in an app and each of its windows keeps a spot in a room -- an illustrated room, or a photo of one you know -- so you find the one you need by where it lives, not by reading titles. Click a window to bring it forward; drag it to move its spot.
 
 ### Text
 
 - **Insert Date/Time** -- Type the current date and time into the focused field, in a format you choose (or a custom strftime pattern). <sub>Reaches: types keystrokes.</sub>
 - **Paste as Plain Text** -- Paste without formatting: strips fonts/colors/links from the copied text and pastes it (or types it as keystrokes). <sub>Reaches: types keystrokes.</sub>
-- **Text Actions** -- Act on the selected text anywhere: open URLs, change case, calculate, look up in the macOS Dictionary, and -- with an OpenAI key -- refine/translate/summarize via AI. Results paste back in place. <sub>Reaches: types keystrokes, network.</sub>
+- **Text Actions** -- Act on the selected text anywhere: open URLs, change case, calculate, look up in the macOS Dictionary, and -- with an OpenAI key -- run it through AI. Refine, enrich and complete paste back in place; summary, translate and free ask open a window where you can keep asking. <sub>Reaches: types keystrokes, network.</sub>
 
 ### Health
 
@@ -119,7 +121,10 @@ Settings > General at a folder and every `<id>/lua/init.lua` inside it loads
 next to the built-ins, with the same manifest contract, the same scoped API,
 the same capability gate, and the same quarantine (a broken one shows as a red
 row, it never takes the app down). Reload picks up your edits without a
-relaunch.
+relaunch. [`examples/extensions/repo_picker`](examples/extensions/repo_picker)
+is a complete one to start from -- a searchable list of the Git repositories
+under your folders that opens the one you pick in your editor -- and the test
+suite loads and drives it, so it cannot quietly fall behind the API.
 
 Writing one need not be a solo job. Switch on **agent access** in
 Settings > General and Hammerdeck serves a local, token-guarded
@@ -174,13 +179,17 @@ It keeps itself up to date: Hammerdeck checks for new versions and asks you
 before installing any of them -- which is also why `brew upgrade` leaves it
 alone.
 
-Or build it from source:
+Or build it from source (Xcode 16 or later; on macOS 14 also `brew install jq`):
 
 ```bash
 git clone https://github.com/kouxing2000/hammerdeck.git
 cd hammerdeck
-swift build && swift run
+scripts/app.sh start
 ```
+
+Build through the script rather than a bare `swift build`: it links with the
+linker flags that record the real macOS SDK, and a bare build on Xcode 27 does
+not, which changes how AppKit lays some windows out.
 
 A hammer icon appears in the menubar. Click it to fire any enabled feature's
 actions; **Settings…** opens the config window -- toggles, options, and trigger
@@ -202,27 +211,35 @@ hotkey, a chord, a schedule, or a system event.
 
 ## Permissions
 
-Many features run with **no macOS permission at all**. The ones that need one
-ask only when you first use them:
+Many features run with **no macOS permission at all**. The ones that need one:
 
 <!-- PERMISSIONS:BEGIN (generated by scripts/gen-readme-features.py -- do not edit by hand) -->
 
-- **Accessibility** -- to read or move windows, act on the current selection, or press keys on your behalf: Window Snap, Window Grid, Window Mode, Window Deck, Window Fan, Window Rewind, Pointer Follows Moved Window, Window Switcher, Clipboard History, Insert Date/Time, Paste as Plain Text, Text Actions, Break Reminder, Pointer, the rules engine (arranging windows, moving an app to a display, minimizing an app, locking the screen, media keys).
+- **Accessibility** -- to read or move windows, act on the current selection, or press keys on your behalf: Window Snap, Window Grid, Window Mode, Window Deck, Window Fan, Window Rewind, Pointer Follows Moved Window, Window Switcher, Clipboard History, Memory Room, Insert Date/Time, Paste as Plain Text, Text Actions, Break Reminder, Pointer, the rules engine (arranging windows, moving an app to a display, minimizing an app, locking the screen, media keys).
 - **Automation** -- features that read browser tabs drive Chrome and Safari through AppleScript, so macOS prompts once per browser: Usage Stats, Tab Switcher, Quick Sites.
+- **Screen Recording (optional)** -- to show a window's picture while you point at it; macOS asks the first time, and everything else works without it: Memory Room.
 - **Automation (System Events)** -- switching the system between dark and light goes through System Events, so macOS prompts once, the first time a rule does it: the rules engine (Switch to dark, Switch to light, Toggle dark mode).
+- **Full Disk Access** -- emptying the Trash reads a folder macOS protects, and macOS never prompts for this one, so switch Hammerdeck on under Privacy & Security yourself: the rules engine (Empty the Trash).
 
 <!-- PERMISSIONS:END -->
 
 - **An OpenAI key** (yours, stored in the Keychain) -- only for Text Actions' AI
   transforms. Everything else in that feature works without one.
 
-No permission is requested up front, and a feature you never enable never asks.
+Nothing is requested at install. First launch explains why the window features
+need Accessibility and offers a button to grant it; most others ask when you
+switch them on or first use them, and a feature you never enable never asks.
+Full Disk Access is the exception: macOS never asks for it, so you grant it
+yourself if you want the Empty the Trash rule. If a
+feature does nothing, the pinned
+[permission gotchas](https://github.com/kouxing2000/hammerdeck/issues/6) issue
+covers the known causes.
 
 ## Build & test
 
 ```bash
-swift build              # CLua (vendored Lua 5.4.7) + the host
-swift run                # run the app
+scripts/app.sh start     # build CLua (vendored Lua 5.4.7) + the host, then launch it
+scripts/app.sh stop      # quit it (also: restart, status, logs)
 lua test/run.lua         # headless Lua/feature tests (fast inner loop)
 scripts/test-lua.sh      # the same suite on the vendored 5.4.7 -- run before committing Lua
 scripts/test-swift.sh    # integration tests against the real Swift<->Lua bridge
@@ -233,7 +250,7 @@ scripts/check-lua-types.sh   # LuaLS over the workspace at Error level
 on-disk catalog, so adding or renaming a feature can turn it red.
 
 `defaults delete Hammerdeck` resets everything to first-run.
-Boot without grabbing hotkeys: `HAMMERDECK_NO_FIRSTRUN=1 swift run`.
+Boot without grabbing hotkeys: `HAMMERDECK_NO_FIRSTRUN=1 scripts/app.sh start`.
 
 Current status and open work live in the
 [issue tracker](https://github.com/kouxing2000/hammerdeck/issues).
@@ -315,6 +332,16 @@ Hammerdeck, and anything built from it, stays open.
   2015-2017 Mayur Pawashe; 2014 C.W. Betts; 2014 Petroules Corporation; 2014 Big
   Nerd Ranch. Sparkle's `LICENSE` also carries the licenses of the components it
   bundles in turn.
+- **[Hammerspoon](https://www.hammerspoon.org)** -- where Hammerdeck comes from.
+  It began as the author's Hammerspoon config, years of Lua scripts written
+  against it, and Hammerspoon's design still shows throughout. The grid math in
+  `app/platform/lua/windows.lua` is ported from `hs.grid`, under Hammerspoon's
+  **MIT** license (Copyright (c) 2014-2025 Hammerspoon contributors); see
+  [`licenses/Hammerspoon-LICENSE.txt`](licenses/Hammerspoon-LICENSE.txt).
+- **[yabai](https://github.com/koekeishiya/yabai)** -- the event recipe that
+  makes a window key in `app/platform/swift/Native+Activation.swift` is ported
+  from yabai, under its **MIT** license (Copyright (c) 2019 Åsmund Vikane); see
+  [`licenses/yabai-LICENSE.txt`](licenses/yabai-LICENSE.txt).
 
 Every one of these notices ships inside the app, in
 `Hammerdeck.app/Contents/Resources/Licenses/`, alongside a copy of the GPL.

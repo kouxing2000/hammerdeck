@@ -286,19 +286,29 @@ function adapter.askChoice(opts)
     }
 end
 
--- A one-shot MULTI-SELECT picker: a titled, checkboxed list, every row
--- pre-checked; the user unchecks the ones to leave out, then confirms. opts:
+-- A one-shot MULTI-SELECT picker: a titled, checkboxed list; the user checks
+-- the rows to keep, then confirms. opts:
 --   title   = header text
 --   items   = { { text=, subText=, image=<icon token>, color=<"#RRGGBB">,
---                 <caller payload...> }, ... } -- color (optional) previews the
---               window's border color as a trailing dot the user can CLICK to
---               recolor (cycles `palette`)
+--                 group=<key>, checked=<bool>, <caller payload...> }, ... }
+--               color (optional) previews the window's border color as a
+--               trailing dot the user can CLICK to recolor (cycles `palette`).
+--               group (optional): rows sharing a key are listed together under a
+--               header (its first row's image + subText) carrying a group
+--               checkbox and a "Deck N" button that returns THAT WHOLE GROUP at
+--               once, whatever is checked; a key with one row stays a plain row.
+--               checked (default true) is the row's initial state.
 --   min     = minimum rows that must stay checked to confirm (default 1)
 --   palette = { "#RRGGBB", ... } cycle order for recoloring (empty/nil = no dots)
---   onChoose(kept|nil)  -- kept = array of the CHECKED item tables (the caller's
---                          payload intact, `color` updated to the user's pick);
+--   confirmVerb = the confirm (and group) button's verb, e.g. "Spread", shown
+--               WITHOUT a count (the header badge carries it); nil = the Deck
+--               wording, "Deck N windows" / "Deck N"
+--   onChoose(kept|nil)  -- kept = array of the CHECKED item tables, or of one
+--                          whole group when its Deck button was pressed (the
+--                          caller's payload intact, `color` updated to the
+--                          user's pick);
 --                          nil = cancelled / clicked away
--- The bridge passes CHECKED row INDICES + per-row colors; the items table stays
+-- The bridge passes the chosen row INDICES + per-row colors; the items table stays
 -- Lua-side (same split as adapter.chooser). The dialog frees itself after
 -- completion.
 function adapter.askWindows(opts)
@@ -306,7 +316,8 @@ function adapter.askWindows(opts)
     local display = {}
     for i, it in ipairs(items) do
         display[i] = { text = it.text or "", subText = it.subText,
-                       image = it.image, color = it.color }
+                       image = it.image, color = it.color,
+                       group = it.group, checked = it.checked ~= false }
     end
     local function onPick(indices, colors, heroOn)
         if not opts.onChoose then return end
@@ -325,17 +336,14 @@ function adapter.askWindows(opts)
     -- 3rd onPick arg. `opts.screen` ({x,y,w,h} top-left global, e.g. a
     -- ctx.screen.frames() row) centers the picker on THAT display -- the caller
     -- may be acting on a screen that doesn't hold key focus (the deck's target).
-    local id
     local heroLabel = opts.heroLabel or ""
     local hero = opts.hero ~= false
-    if opts.screen then
-        id = native.ask_windows(opts.title or "", display, opts.min or 1,
-            opts.palette or {}, onPick, heroLabel, hero,
-            opts.screen.x, opts.screen.y, opts.screen.w, opts.screen.h)
-    else
-        id = native.ask_windows(opts.title or "", display, opts.min or 1,
-            opts.palette or {}, onPick, heroLabel, hero)
-    end
+    -- The screen rect is args 8-11 and nil when absent; the bridge reads all
+    -- four or none.
+    local sc = opts.screen or {}
+    local id = native.ask_windows(opts.title or "", display, opts.min or 1,
+        opts.palette or {}, onPick, heroLabel, hero,
+        sc.x, sc.y, sc.w, sc.h, opts.confirmVerb or "")
     return {
         stop = function() native.stop(id) end,
     }
@@ -410,6 +418,24 @@ function adapter.hud(spec)
     }
 end
 
+-- Memory Room's overlay: the room's picture with one app's windows on it, each an
+-- icon with a short label. Non-activating -- it never takes focus from the window
+-- the user is about to leave -- but CLICKABLE. `spec`: { title, image (the record's
+-- `image`, nil = the Study), pins = {{id, wid, name, title, x, y, apps}}, hint,
+-- front (the id of the window in front), foot = {w, h} (how close two spots may
+-- be, 0..1 of the room: a drop lands at least that far from every other window) }.
+-- Hovering a pin shows its title, and its
+-- window's picture (by `wid`) when Screen Recording is granted -- the panel asks on
+-- the first hover.
+-- `onPick(pick)` gets {id} for a click on a window, {id, action = "move", x, y}
+-- when a drag lets go (x, y: 0..1 of the room, top-left), and nil for a click off
+-- every window -- on the room or anywhere else on screen.
+-- Returns { stop() }.
+function adapter.roomPanel(spec, onPick)
+    local id = native.room_panel_show(spec or {}, onPick or function() end)
+    return { stop = function() native.stop(id) end }
+end
+
 -- One-shot text prompt: Enter submits the string, Escape cancels (nil). opts:
 --   title, placeholder, default, onSubmit(text|nil)
 function adapter.askText(opts)
@@ -421,6 +447,29 @@ function adapter.askText(opts)
     return {
         dismiss = function() native.ask_text_dismiss(id) end,
         stop    = function() native.stop(id) end,
+    }
+end
+
+---@class ChatTurnSpec
+---@field role "user"|"assistant"|"note"
+---@field text string
+
+-- A floating chat window: the conversation as bubbles (the user's turns on the
+-- right, replies on the left, notes centred) above an input line. opts:
+--   title, placeholder,
+--   onSend(text) -- each Enter or send click with non-blank text; the window stays
+--   onClose()    -- Escape or the close button, at most once (not on stop)
+-- Returns { setMessages(turns, busy), stop }: setMessages replaces the whole
+-- conversation; busy shows a typing bubble after the last turn.
+---@param opts { title: string?, placeholder: string?, onSend: fun(text: string)?, onClose: fun()? }
+---@return { setMessages: fun(turns: ChatTurnSpec[], busy: boolean?), stop: fun() }
+function adapter.chat(opts)
+    local id = native.chat_show(opts.title or "", opts.placeholder or "",
+        function(text) if opts.onSend then opts.onSend(text) end end,
+        function() if opts.onClose then opts.onClose() end end)
+    return {
+        setMessages = function(turns, busy) native.chat_set_messages(id, turns, busy == true) end,
+        stop        = function() native.stop(id) end,
     }
 end
 
@@ -604,11 +653,15 @@ end
 -- Windows / apps
 -- ---------------------------------------------------------------------------
 
--- All standard windows, most-recently-focused first: { id, wid, title,
+-- All standard windows, front-to-back stacking order (NOT focus recency -- an
+-- activated app's windows come out clumped together): { id, wid, pid, title,
 -- appName, bundleID, x, y, w, h, minimized, fullscreen, screenName? } rows
 -- (frame in top-left-origin global points -- the layout engine snapshots it).
 -- `id` is valid only until the next list; `wid` is the OS-stable CGWindowID
--- (0 = unresolved), the key for long-lived identity (it survives retitles).
+-- (0 = unresolved), the key for long-lived identity (it survives retitles) --
+-- within one WindowServer session: after a reboot or logout the numbers are
+-- handed out again, so a wid kept on disk names the same window only while the
+-- owning process (`pid`) is the one it was kept with.
 -- Minimized/fullscreen windows ARE listed (with their normal frames) --
 -- layout features filter them out. Returns {} when the Accessibility
 -- permission is missing -- check axTrusted()/axPrompt() to onboard.
@@ -642,6 +695,13 @@ function adapter.raiseWindow(id)
     return native.raise_window(id) == true
 end
 
+-- Bring every window of a running app (by bundle id) above other apps' windows,
+-- keeping their order among themselves, the way Cmd-Tab does -- one call, not a
+-- per-window raise pass. Activates the app. False when it is not running.
+function adapter.frontAppWindows(bundleID)
+    return native.front_app_windows(bundleID) == true
+end
+
 -- Is this process trusted for Accessibility (window listing/focus)?
 function adapter.axTrusted()
     return native.ax_trusted() == true
@@ -653,7 +713,10 @@ end
 -- ---------------------------------------------------------------------------
 
 -- nil when there is no focused window (or no permission); else
--- { x,y,w,h, fullscreen, screenIndex, screen = {x,y,w,h} }.
+-- { x,y,w,h, fullscreen, transitioning, screenIndex, screen = {x,y,w,h} }.
+-- `transitioning` is true while the window server is still catching up with the
+-- AX frame -- the fullscreen exit animation, which runs on after AXFullScreen
+-- already reads false. A frame written then strands the window off every display.
 function adapter.focusedWindowFrame()
     return native.focused_window_frame()
 end
@@ -830,12 +893,10 @@ function adapter.mkdir(path)
     return native.mkdir(path)
 end
 
--- Delete `base/rel` -- the retention sweep's curated tool; there is
--- deliberately no general delete. `base` must resolve inside the user's home
--- tree (a path outside it is refused), `rel` is relative with no traversal.
--- Pass dataDir() for app-internal data, or a feature's configured durable dir.
-function adapter.removeSubdir(base, rel)
-    return native.remove_subdir(base, rel) == true
+-- Expire matching files in a direct child of a home-tree directory. The
+-- filename -> first line map is mandatory. Never remove a non-empty directory.
+function adapter.removeSubdir(base, rel, headers)
+    return native.remove_subdir(base, rel, headers) == true
 end
 
 -- Plain text file helpers. Implemented with Lua's io here IN THE ADAPTER (the
@@ -1035,16 +1096,25 @@ function adapter.launchOrFocusApp(bundleId, cb)
 end
 
 -- Focus the first browser tab whose URL contains `pattern`; open fallbackURL
--- in a new tab when absent. Returns whether an existing tab was found.
+-- in a new tab when absent. Returns true when an existing tab was found, false
+-- when fallbackURL was opened, and nil when the script failed or timed out
+-- (Chrome missing, Automation denied, too slow). The fallback runs inside that
+-- script, so a failed one opened nothing and a timed-out one is unconfirmed.
 -- (Curated browser automation -- the AppleScript template lives in the seam.)
+---@return boolean?
 function adapter.focusBrowserTab(pattern, fallbackURL)
-    return native.focus_browser_tab(pattern, fallbackURL) == true
+    local found = native.focus_browser_tab(pattern, fallbackURL)
+    if found == nil then return nil end
+    return found == true
 end
 
 -- Safari counterpart of focusBrowserTab (focus the first Safari tab whose URL
--- contains `pattern`, else open fallbackURL). Returns whether a tab was found.
+-- contains `pattern`, else open fallbackURL). Same true / false / nil contract.
+---@return boolean?
 function adapter.focusSafariTab(pattern, fallbackURL)
-    return native.focus_safari_tab(pattern, fallbackURL) == true
+    local found = native.focus_safari_tab(pattern, fallbackURL)
+    if found == nil then return nil end
+    return found == true
 end
 
 -- The bundle id of the browser macOS would use for an https URL right now (the
@@ -1227,7 +1297,8 @@ function adapter.toggleMute()
     return native.toggle_mute()
 end
 
--- Empty the user's home Trash (no Finder prompt); returns the count removed.
+-- Empty the user's home Trash (no Finder prompt); returns the count removed, or
+-- -1 when the Trash could not be read or emptied (a Full Disk Access denial).
 function adapter.emptyTrash()
     return native.empty_trash()
 end

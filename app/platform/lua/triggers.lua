@@ -91,20 +91,12 @@ local function splitList(s)
     return out
 end
 
--- Compact glyph helpers (used by the TYPES rows' `glyph`). "⇧⌘V" / "every 180m"
--- -- the form the command palette shows in its right-flush shortcut column,
--- where the verbose describe() would just truncate. The one Lua glyph copy;
--- KeyGlyphs.swift is the one Swift copy, and IntegrationTests asserts they agree.
-local function modGlyphs(mods)
-    local has = {}
-    for _, m in ipairs(mods or {}) do has[m:lower()] = true end
-    local s = ""
-    if has.ctrl or has.control then s = s .. "⌃" end
-    if has.alt or has.option then s = s .. "⌥" end
-    if has.shift then s = s .. "⇧" end
-    if has.cmd or has.command then s = s .. "⌘" end
-    return s
-end
+-- Compact glyph helpers (used by the TYPES rows' `glyph` and `describe`). "⇧⌘V" /
+-- "every 180m" -- the form the command palette shows in its right-flush shortcut
+-- column. The one Lua glyph copy (modifiers in the leaf `hotkeys`, which features
+-- can reach too; keys here); KeyGlyphs.swift is the one Swift copy, and
+-- IntegrationTests asserts they agree.
+local modGlyphs = hotkeys.modGlyphs
 
 local KEY_GLYPHS = {
     tab = "⇥", ["return"] = "↩", enter = "↩", space = "␣",
@@ -174,9 +166,11 @@ TYPES.hotkey = {
     bind = function(spec, action)
         return adapter.bindHotkey(spec.mods or {}, spec.key, action)
     end,
+    -- Glyphs, not the stored spelling: this is the line under a feature's name in
+    -- Settings, and "alt+tab" there reads as a Windows word on a Mac keyboard.
     describe = function(spec)
         return i18n.format("trigger.hotkey", "hotkey: %s",
-            table.concat(spec.mods or {}, "+") .. "+" .. tostring(spec.key))
+            modGlyphs(spec.mods) .. keyGlyph(spec.key))
     end,
     glyph = function(spec)
         return modGlyphs(spec.mods) .. keyGlyph(spec.key)
@@ -218,9 +212,10 @@ TYPES.chord = {
         return adapter.bindChord(spec.mods or {}, spec.key, spec.follows or {}, action, label, icon)
     end,
     describe = function(spec)
-        local prefix = table.concat(spec.mods or {}, "+") .. "+" .. tostring(spec.key)
-        return i18n.format("trigger.chord", "chord: %1$s then %2$s", prefix,
-            table.concat(spec.follows or {}, " "))
+        local follows = {}
+        for _, f in ipairs(spec.follows or {}) do follows[#follows + 1] = keyGlyph(f) end
+        return i18n.format("trigger.chord", "chord: %1$s then %2$s",
+            modGlyphs(spec.mods) .. keyGlyph(spec.key), table.concat(follows, " "))
     end,
     glyph = function(spec)
         local follows = {}

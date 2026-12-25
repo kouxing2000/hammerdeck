@@ -238,7 +238,8 @@ end
 --   misses  -- present-display placements that matched NO window (app closed).
 --   failed  -- matched a window but the move itself failed (AX can refuse).
 -- Returns:
---   (false, reason)  -- moved nothing: reason distinguishes no-match from all-moves-failed.
+--   (false, reason)  -- moved nothing: reason distinguishes no-match from all-moves-failed,
+--                       and a no-match names every placement that found no window.
 --   (true, note)     -- moved some but not all: note names the misses AND move-failures,
 --                       so a partial fire is visible in the log, never silently dropped.
 --   (true)           -- every present-display placement moved cleanly.
@@ -285,7 +286,9 @@ local function applyLayout(node)
         if present == 0 and #absent > 0 then
             return false, "target display not connected: " .. table.concat(absent, ", ")
         end
-        return false, "no matching windows on present displays"
+        local reason = "no matching windows on present displays"
+        if #misses > 0 then reason = reason .. ": " .. table.concat(misses, ", ") end
+        return false, reason
     end
     local notes = {}
     if #misses > 0 then notes[#notes + 1] = "no window for: " .. table.concat(misses, ", ") end
@@ -496,7 +499,12 @@ EFFECT_KINDS = {
             assert(node.action == nil or type(node.action) == "string",
                 "command effect action must be a string id (or nil for a sole action)")
         end,
-        run = function(node) return registry.runAction(node.feature, node.action) end,
+        -- context._byUser: set by rules.fire only when the user's own shortcut or
+        -- chord fired the rule (see registry.runAction's byUser).
+        run = function(node, context)
+            return registry.runAction(node.feature, node.action,
+                type(context) == "table" and context._byUser == true)
+        end,
         describe = function(node)
             -- Prefer the action's friendly "Do"-dropdown label (the feature name for
             -- a sole action, e.g. "Run Bing Daily Wallpaper") over the raw
@@ -768,7 +776,8 @@ EFFECT_KINDS = {
     emptyTrash = {
         run = function()
             local n = adapter.emptyTrash()
-            -- -1 = found items but removed none (a Full Disk Access denial); surface it
+            -- -1 = the Trash could not be read, or none of its items could be removed
+            -- (both a Full Disk Access denial); surface it
             -- as a real failure, not a lying green "fired". A count > 0 rides as a note.
             if n == -1 then
                 return false, "couldn't empty the Trash -- grant Full Disk Access in System Settings > Privacy & Security"

@@ -19,8 +19,10 @@
 --
 -- Entering runs a PICK FLOW first (v1.1): on a multi-monitor setup, choose a
 -- screen (ctx.askChoice), then a multi-select of that screen's windows
--- (ctx.askWindows -- all pre-checked, uncheck to leave one out), then commit to
--- the grid. Exiting stays instant (no picker on the way out).
+-- (ctx.askWindows), then commit to the grid. The picker groups rows by app, each
+-- group with a Deck button that decks just that app (cmd+return for the focused
+-- row's app); up to PRECHECK_MAX windows open all checked, more open with none.
+-- Exiting stays instant (no picker on the way out).
 --
 -- A FRESH pick records its membership as the "last deck" (store.saveLastDeck --
 -- {bundleID, title, wid} per window + the screen name). When one is available,
@@ -28,7 +30,7 @@
 -- deliberate pick -- Enter still defaults to a fresh deck on the current screen);
 -- choosing it rebuilds the deck with no window multi-select. Restore is SMART
 -- about availability: it re-matches the saved members against the live windows
--- (identity.matchMembers -- wid within a session, title across an app restart),
+-- (windows.matchSaved -- wid within a session, title across an app restart),
 -- restores around any that are now closed (as long as >= 2 survive, labelled
 -- "N of M available"), and does NOT rewrite the template, so it survives a lean
 -- session intact. Single-monitor keeps its one-tap fast path (no selector step),
@@ -91,6 +93,11 @@ local atFrame, frameFar = identity.atFrame, identity.frameFar
 local onScreen = W.onScreen
 local occludedMembers = identity.occludedMembers
 local PALETTE = colors.PALETTE
+
+-- Above this many windows the picker opens with NONE checked: "deck all of these"
+-- stops being the likely intent, and each app group's own Deck button is the
+-- one-click path instead.
+local PRECHECK_MAX = 6
 
 -- Ring-flight duration (seconds): how long a border ring flies between a grid
 -- slot and the hero rect. The real window's AX move is dispatched at flight
@@ -176,7 +183,9 @@ local function controllerFor(ctx)
                 end
                 if pick then
                     local old, new = m.key, keyOf(pick)
-                    ctx.log("adopt retitle:", m.appName or "?", "->", pick.title or "?")
+                    -- the log is on disk too: a private window's title stays out
+                    ctx.log("adopt retitle:", m.appName or "?", "->",
+                        W.isPrivate(pick.title, pick.bundleID) and "(private)" or pick.title or "?")
                     m.key, m.title = new, pick.title
                     claimed[new] = true
                     if st.borders and st.borders[old] then
@@ -700,7 +709,7 @@ local function controllerFor(ctx)
     -- nil when nothing is restorable right now. Reads the saved membership,
     -- resolves its target screen (the saved screen if still connected, else the
     -- active/current one), and matches the saved members against that screen's
-    -- live windows (identity.matchMembers -- wid within a session, title across a
+    -- live windows (windows.matchSaved -- wid within a session, title across a
     -- restart). Restorable only if >= 2 members are available NOW (a deck needs
     -- two), so a last deck whose windows are all closed is silently NOT offered.
     -- `total` (vs #matched) lets the label say "N of M available" -- the "some
@@ -721,15 +730,15 @@ local function controllerFor(ctx)
         end
         -- match against ALL on-screen windows (uncapped) so a member past the
         -- top-9 in MRU order isn't wrongly seen as closed (see groupWindows).
-        local matched = identity.matchMembers(last.members, groupWindows(screen, math.huge))
+        local matched = W.matchSaved(last.members, groupWindows(screen, math.huge))
         if #matched < 2 then return nil end
         return { screen = screen, matched = matched, total = #last.members }
     end
 
     -- Idle -> pick -> Grid. Per the "picker on every toggle" decision, entering
     -- always runs the pick flow first: choose a screen (multi-monitor only), then
-    -- a multi-select of that screen's windows (all pre-checked, uncheck to leave
-    -- out), then commit to the flat GRID (overview first, no hero). Exiting stays
+    -- a multi-select of that screen's windows (grouped by app; see pickWindowsOn),
+    -- then commit to the flat GRID (overview first, no hero). Exiting stays
     -- instant -- no picker on the way out. `picking` guards a re-trigger while a
     -- panel is open (the toggle hotkey stays live).
     --
@@ -740,6 +749,7 @@ local function controllerFor(ctx)
     function st.enter()
         if st.active or st.picking then return end
         if not ctx.axTrusted() then
+            ctx.log("not entered -- no Accessibility permission")
             ctx.axPrompt()
             ctx.alert(
                 ctx.t("alert.axRequired",
@@ -748,7 +758,10 @@ local function controllerFor(ctx)
             return
         end
         local screens = ctx.screen.frames()
-        if not screens or #screens == 0 then return end
+        if not screens or #screens == 0 then
+            ctx.log("not entered -- no screens")
+            return
+        end
         st.picking = true
         if #screens < 2 then
             st.pickWindows(screens[1])
@@ -897,12 +910,17 @@ local function controllerFor(ctx)
     function st.restoreLastOn(restore)
         st.picking = false
         local last = readLastDeck()
-        if not last then return st.releaseScreen() end
+        if not last then
+            ctx.log("restore refused -- no saved deck")
+            return st.releaseScreen()
+        end
         local screen = restore.screen
         -- match against ALL on-screen windows (uncapped) so a member past the
         -- top-9 in MRU order isn't wrongly seen as closed (see groupWindows).
-        local matched = identity.matchMembers(last.members, groupWindows(screen, math.huge))
+        local matched = W.matchSaved(last.members, groupWindows(screen, math.huge))
         if #matched < 2 then
+            ctx.log("restore refused -- " .. #matched .. " of the last deck's "
+                .. #last.members .. " windows are open on this screen")
             ctx.alert(ctx.t("alert.restoreGone",
                 "The last deck's windows are no longer open on this screen."))
             return st.releaseScreen()
@@ -915,8 +933,9 @@ local function controllerFor(ctx)
         st.commit(screen, chosen, true)
     end
 
-    -- Show the multi-select of a screen's deckable windows (all pre-checked;
-    -- uncheck to exclude). Confirm needs >= 2 checked (the panel enforces it too).
+    -- Show the multi-select of a screen's deckable windows, grouped by app (all
+    -- checked up to PRECHECK_MAX, none above). Confirm needs >= 2 checked (the
+    -- panel enforces it too); a group's Deck button returns that whole app.
     function st.pickWindows(screen)
         withScreen(screen, function() st.pickWindowsOn(screen) end)
     end
@@ -925,12 +944,20 @@ local function controllerFor(ctx)
         local wins = groupWindows(screen)
         if #wins < 2 then
             st.picking = false
+            -- A 2-second toast is the only other trace. Name the apps the listing
+            -- dropped: "too few windows" and "no app answered" look the same.
+            local dropped = ctx.window.droppedApps()
+            ctx.log("not entered -- " .. #wins .. " deckable window(s) on '"
+                .. tostring(screen.name) .. "'" .. (#dropped > 0
+                and (" (apps that did not answer: " .. table.concat(dropped, ", ") .. ")")
+                or ""))
             ctx.alert(ctx.t("alert.needTwo",
                 "Window Deck needs at least two windows on this screen."))
             return st.releaseScreen()
         end
         local items = {}
         local cellColors = colors.assign(wins, readColors())   -- previewed as clickable dots in the picker
+        local precheck = #wins <= PRECHECK_MAX
         for i, w in ipairs(wins) do
             local title = (w.title and #w.title > 0) and w.title
                 or (w.appName or ctx.t("pick.untitled", "Untitled window"))
@@ -938,8 +965,14 @@ local function controllerFor(ctx)
                 key = keyOf(w), text = title, subText = w.appName,
                 image = w.icon or ctx.appIcon(w.bundleID),
                 color = cellColors[i],
+                -- the picker groups rows by app under a header with a Deck button;
+                -- a bundle-less window has no reliable app identity, so it stays a plain row
+                group = (w.bundleID and w.bundleID ~= "") and w.bundleID or nil,
+                checked = precheck,
             }
         end
+        ctx.log("picker:", #wins, "window(s) on '" .. tostring(screen.name) .. "',",
+            precheck and "all checked" or ("none checked (> " .. PRECHECK_MAX .. ")"))
         local h
         h = ctx.askWindows {
             title   = ctx.t("pick.windows", "Deck which windows?"),
@@ -955,13 +988,13 @@ local function controllerFor(ctx)
             -- this panel is open.
 
             onChoose = function(kept, heroOn)
-                if h then h.stop() end   -- drop the one-shot from the scope
                 st.panel = nil
                 st.picking = false
                 if not kept then return st.releaseScreen() end   -- cancelled
                 -- Persist the picker's Hero switch (on() below reads it back).
                 if heroOn ~= nil then saveHeroMode(heroOn) end
                 if #kept < 2 then
+                    ctx.log("not entered -- " .. #kept .. " window(s) kept in the picker")
                     ctx.alert(ctx.t("alert.needTwo",
                         "Window Deck needs at least two windows on this screen."))
                     return st.releaseScreen()
@@ -989,6 +1022,7 @@ local function controllerFor(ctx)
             end
         end
         if #wins < 2 then
+            ctx.log("not entered -- only " .. #wins .. " of the picked windows are listed on this screen")
             ctx.alert(ctx.t("alert.needTwo",
                 "Window Deck needs at least two windows on this screen."))
             return st.releaseScreen()
@@ -1714,7 +1748,12 @@ local function controllerFor(ctx)
     end
 
     function st.toggle()
-        if st.active then st.exitDeck() elseif not st.picking then st.enter() end
+        if st.active then st.exitDeck()
+        elseif st.picking then
+            -- The picker is up (or a latch outlived it, which reads to the user as
+            -- a shortcut that stopped working): say which.
+            ctx.log("toggle ignored -- a picker is already open")
+        else st.enter() end
     end
 
     -- Called from stop(ctx) on disable: restore if a deck is still live.

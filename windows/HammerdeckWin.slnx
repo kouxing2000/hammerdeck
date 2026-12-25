@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/HammerdeckWin/HammerdeckWin.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/HammerdeckWin.Tests/HammerdeckWin.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/LuaRun/LuaRun.csproj" />
+  </Folder>
+</Solution>

@@ -74,6 +74,36 @@ extension Native {
         return 0
     }
 
+    // MARK: - Memory Room overlay (memory_room's contributed RoomPanel)
+
+    // room_panel_show(spec, onPick): onPick gets {id} for a click on a window,
+    // {id, action = "move", x, y} for a drag let go, or nil for a click off every
+    // window (see adapter.roomPanel). stop() closes the room and releases the ref.
+    func roomPanelShow(_ L: OpaquePointer?) -> Int32 {
+        let dict = LuaState.any(L, 1) as? [String: Any] ?? [:]
+        let pickRef = lua.makeCallbackRef(at: 2, named: "onPick")
+        let panel = RoomPanel(spec: RoomPanel.Spec(dict)) { pick in
+            Native.shared.lua.callRef(pickRef) { L in
+                guard let pick else { lua_pushnil(L); return 1 }
+                lua_createtable(L, 0, 4)
+                lua_pushstring(L, pick.id); lua_setfield(L, -2, "id")
+                if let to = pick.movedTo {
+                    lua_pushstring(L, "move"); lua_setfield(L, -2, "action")
+                    lua_pushnumber(L, Double(to.x)); lua_setfield(L, -2, "x")
+                    lua_pushnumber(L, Double(to.y)); lua_setfield(L, -2, "y")
+                }
+                return 1
+            }
+        }
+        let id = registerResource {
+            Native.shared.lua.releaseRef(pickRef)
+            panel.close()
+        }
+        roomPanels[id] = panel
+        lua_pushinteger(L, lua_Integer(id))
+        return 1
+    }
+
     // MARK: - Chooser
 
     func chooserNew(_ L: OpaquePointer?) -> Int32 {
@@ -305,6 +335,8 @@ extension Native {
             let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
             screen = NSRect(x: x, y: primaryMaxY - (y + h), width: w, height: h)
         }
+        // Optional confirm verb (arg 12): empty keeps the Deck wording.
+        let confirmVerb = LuaState.string(L, 12) ?? ""
 
         let id = allocId()
         var done = false
@@ -312,10 +344,13 @@ extension Native {
             WindowPickerEntry(text: d["text"] as? String ?? "",
                               subText: d["subText"] as? String,
                               iconToken: d["image"] as? String,
-                              color: d["color"] as? String ?? "")
+                              color: d["color"] as? String ?? "",
+                              group: d["group"] as? String,
+                              checked: d["checked"] as? Bool ?? true)
         }
         let panel = WindowPickerPanel(title: title, entries: entries, minPick: minPick,
-                                      palette: palette, heroLabel: heroLabel, heroOn: heroOn) { picked, colors, hero in
+                                      palette: palette, heroLabel: heroLabel, heroOn: heroOn,
+                                      confirmVerb: confirmVerb) { picked, colors, hero in
             guard !done else { return }
             done = true
             Native.shared.lua.callRef(ref) { L in
@@ -479,6 +514,65 @@ extension Native {
 
     func askTextDismiss(_ L: OpaquePointer?) -> Int32 {
         if let id = LuaState.int(L, 1).map(Int32.init) { askTexts[id]?.dismiss() }
+        return 0
+    }
+
+    // MARK: - Chat (a floating conversation)
+
+    // Args: title, placeholder, onSend(text) -- each Enter or send click with
+    // non-blank text -- and onClose() -- Escape or the close button, at most once.
+    // Both callbacks stay registered until the window closes or stop is called.
+    func chatShow(_ L: OpaquePointer?) -> Int32 {
+        let title = LuaState.string(L, 1) ?? ""
+        let placeholder = LuaState.string(L, 2) ?? ""
+        let sendRef = lua.makeRef(at: 3)
+        let closeRef = lua.makeRef(at: 4)
+
+        let id = allocId()
+        var done = false
+        let release = {
+            Native.shared.lua.releaseRef(sendRef)
+            Native.shared.lua.releaseRef(closeRef)
+        }
+        let panel = ChatPanel(title: title, placeholder: placeholder, onSend: { text in
+            guard !done else { return }
+            Native.shared.lua.callRef(sendRef) { L in
+                lua_pushstring(L, text)
+                return 1
+            }
+        }, onClose: {
+            guard !done else { return }
+            done = true
+            Native.shared.lua.callRef(closeRef)
+            release()
+            Native.shared.freeResource(id)
+        })
+        cancellers[id] = {
+            if !done {
+                done = true
+                release()
+            }
+            // Deferred close: see the askWindows canceller.
+            DispatchQueue.main.async { panel.close() }
+        }
+        chats[id] = panel
+        lua_pushinteger(L, lua_Integer(id))
+        return 1
+    }
+
+    // Replace a chat's conversation. Args: id, an array of {role = "user" |
+    // "assistant" | "note", text}, busy (a typing bubble after the last turn).
+    // A late call for a closed chat finds no panel and does nothing.
+    func chatSetMessages(_ L: OpaquePointer?) -> Int32 {
+        guard let id = LuaState.int(L, 1).map(Int32.init), let chat = chats[id] else { return 0 }
+        let rows = (LuaState.any(L, 2) as? [Any]) ?? []
+        var turns: [ChatTurn] = []
+        for case let row as [String: Any] in rows {
+            guard let text = row["text"] as? String else { continue }
+            let role = ChatTurn.Role(rawValue: row["role"] as? String ?? "") ?? .note
+            turns.append(ChatTurn(id: turns.count, role: role, text: text))
+        }
+        chat.setTurns(turns, busy: LuaState.bool(L, 3) ?? false)
         return 0
     }
 

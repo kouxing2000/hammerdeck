@@ -329,40 +329,60 @@ extension Native {
         return 1
     }
 
-    // remove_subdir(base, relpath) -> bool. CURATED delete: removes base/relpath
-    // only when `base` resolves INSIDE the user's home tree and `relpath` is a
-    // safe relative path (non-empty, no leading slash, no `..`). The retention
-    // sweep's tool, never a general rm -- a base outside home (e.g. an external
-    // backup volume) is refused, so the sweep simply no-ops there rather than
-    // risk deleting a system path. Subsumes the old dataDir-only delete: callers
-    // pass dataDir (or any configured durable dir under home) as `base`.
+    // Retention operates on direct children only. Pin the opened month so
+    // a symlink cannot redirect a read or an unlink into another directory.
     func removeSubdir(_ L: OpaquePointer?) -> Int32 {
         guard let base = LuaState.string(L, 1), let rel = LuaState.string(L, 2),
-              base.hasPrefix("/"), !base.contains(".."),
-              !rel.isEmpty, !rel.hasPrefix("/"), !rel.contains("..") else {
-            return luaError(L, "remove_subdir: absolute base + safe relative path required")
-        }
-        // Resolve symlinks on BOTH sides before the containment test -- a lexical
-        // (standardized-only) check would let a base symlinked out of home (e.g.
-        // ~/.computer-usage -> /Volumes/ext) pass and then delete off-tree.
-        let home = URL(fileURLWithPath: NSHomeDirectory())
-            .resolvingSymlinksInPath().standardizedFileURL.path
-        let baseURL = URL(fileURLWithPath: base)
-            .resolvingSymlinksInPath().standardizedFileURL
-        guard baseURL.path == home || baseURL.path.hasPrefix(home + "/") else {
-            lua_pushboolean(L, 0)   // base outside home: refuse, no-op
+              base.hasPrefix("/"), !base.contains(".."), Self.simpleName(rel),
+              let headers = LuaState.any(L, 3) as? [String: String], !headers.isEmpty else {
+            lua_pushboolean(L, 0)
             return 1
         }
-        let target = baseURL.appendingPathComponent(rel)
-        let ok = (try? FileManager.default.removeItem(at: target)) != nil
-        lua_pushboolean(L, ok ? 1 : 0)
+        let removed = Self.expireFiles(base: base, directory: rel, headers: headers)
+        lua_pushboolean(L, removed ? 1 : 0)
         return 1
+    }
+
+    private static func simpleName(_ s: String) -> Bool {
+        !s.isEmpty && s != "." && s != ".." && !s.contains("/")
+    }
+
+    private static func expireFiles(base: String, directory: String, headers: [String: String]) -> Bool {
+        let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path
+        let root = URL(fileURLWithPath: base).resolvingSymlinksInPath().standardizedFileURL.path
+        guard root == home || root.hasPrefix(home + "/") else { return false }
+        let parent = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard parent >= 0 else { return false }
+        defer { close(parent) }
+        let dir = openat(parent, directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dir >= 0 else { return false }
+        defer { close(dir) }
+
+        var removed = false
+        for (name, header) in headers where simpleName(name) && !header.isEmpty {
+            let fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            var file = stat(), current = stat()
+            guard fstat(fd, &file) == 0, file.st_mode & S_IFMT == S_IFREG,
+                  file.st_nlink == 1 else { continue }
+            let expected = Array((header + "\n").utf8)
+            var bytes = [UInt8](repeating: 0, count: expected.count)
+            guard read(fd, &bytes, expected.count) == expected.count, bytes == expected,
+                  fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  current.st_ino == file.st_ino, current.st_dev == file.st_dev else { continue }
+            if unlinkat(dir, name, 0) == 0 { removed = true }
+        }
+        // AT_REMOVEDIR fails on non-empty directories, including hidden files.
+        if removed { _ = unlinkat(parent, directory, AT_REMOVEDIR) }
+        return removed
     }
 
     // MARK: - Disk / Trash (rule-effect system actions)
 
     // empty_trash() -> Int  -- remove every item from the user's home Trash
-    // (~/.Trash) and return the count removed. Deliberately NO Finder prompt (a
+    // (~/.Trash) and return the count removed, or -1 when the Trash could not be
+    // read or emptied (see emptyDirectory). Deliberately NO Finder prompt (a
     // rule fires unattended); best-effort per item, so a locked/SIP item is
     // skipped, not fatal. Scope is the home Trash -- per-external-volume .Trashes
     // are left alone. The Test button confirms first (see disruptiveTestKinds).
@@ -371,17 +391,34 @@ extension Native {
         let trash = (try? fm.url(for: .trashDirectory, in: .userDomainMask,
                                  appropriateFor: nil, create: false))
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".Trash")
-        let items = (try? fm.contentsOfDirectory(at: trash,
-                        includingPropertiesForKeys: nil, options: [])) ?? []
+        lua_pushinteger(L, lua_Integer(Native.emptyDirectory(trash)))
+        return 1
+    }
+
+    // Remove every item in `dir` and return the count removed, or -1 when the
+    // directory could not be read or nothing in it could be removed. Both are
+    // almost always a Full Disk Access (TCC) denial on ~/.Trash, and the rule
+    // must log a real failure for them. A failed read must not be counted as an
+    // empty directory: that reports "already empty" for a full Trash. A directory
+    // that reads back empty, or does not exist, returns 0 -- there is nothing to
+    // remove, and "grant Full Disk Access" would send the user after a fix that
+    // changes nothing.
+    nonisolated static func emptyDirectory(_ dir: URL) -> Int {
+        let fm = FileManager.default
+        let items: [URL]
+        do {
+            items = try fm.contentsOfDirectory(at: dir,
+                        includingPropertiesForKeys: nil, options: [])
+        } catch CocoaError.fileReadNoSuchFile {
+            return 0
+        } catch {
+            return -1
+        }
         var removed = 0
         for item in items {
             if (try? fm.removeItem(at: item)) != nil { removed += 1 }
         }
-        // Found items but couldn't remove ANY -> almost always a Full Disk Access
-        // (TCC) denial; report -1 so the rule logs a real failure instead of a
-        // green no-op. An already-empty Trash returns 0 (a clean success).
-        lua_pushinteger(L, (!items.isEmpty && removed == 0) ? -1 : lua_Integer(removed))
-        return 1
+        return (!items.isEmpty && removed == 0) ? -1 : removed
     }
 
     // eject() -> Int  -- unmount and eject every ejectable/removable EXTERNAL
@@ -440,11 +477,11 @@ extension Native {
     }
 
     /// FileManager walk of the standard install roots, one subfolder level deep
-    /// (Utilities, vendor folders). Entries are visited sorted with
-    /// /Applications first, so dedupe keeps the user-visible copy of an app
-    /// that exists in two roots. Names come from Finder's display name (the
-    /// same derivation AppCatalog uses everywhere), so the launcher and the
-    /// host's app pickers agree on what an app is called. Pure helper.
+    /// (Utilities, vendor folders), plus Finder's CoreServices bundle. Entries
+    /// are visited sorted with /Applications first, so dedupe keeps the
+    /// user-visible copy of an app that exists in two roots. Names come from
+    /// Finder's display name (the same derivation AppCatalog uses everywhere),
+    /// so the launcher and host's app pickers agree on what an app is called.
     nonisolated static func scanInstalledApps()
             -> [(name: String, bundleId: String, path: String)] {
         let fm = FileManager.default
@@ -473,6 +510,8 @@ extension Native {
                 }
             }
         }
+        // Finder lives alongside OS agents outside the Applications roots.
+        add("/System/Library/CoreServices/Finder.app")
         return out
     }
 

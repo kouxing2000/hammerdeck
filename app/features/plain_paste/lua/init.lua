@@ -24,7 +24,8 @@ local PASTE_SETTLE_SECONDS = 0.5   -- donor's pause before the synthesized cmd+v
 
 ---@param ctx Ctx
 local function cleaned(ctx)
-    local text = ctx.pasteboardRead()
+    local text, info = ctx.pasteboardSnapshot(nil, true)
+    if not info then return nil end
     if not text or text == "" then
         ctx.alert(ctx.t("alert.empty", "Clipboard is empty"))
         return nil
@@ -33,7 +34,7 @@ local function cleaned(ctx)
     if ctx.opt("mode") == "newlinesToCommas" then
         out = out:gsub("\r", ""):gsub("\n", ",")
     end
-    return out
+    return out, info.concealed
 end
 
 return {
@@ -51,28 +52,30 @@ return {
         -- id "main" keeps the pre-multi-action stored trigger keys valid.
         { id = "main", label = "Paste as plain text", icon = "doc.on.clipboard",
           description = "Strip formatting from the clipboard text, then paste it "
-              .. "with a synthesized cmd+v.",
+              .. "with a synthesized ⌘V.",
           defaultTrigger = { type = "hotkey", mods = { "cmd", "shift" }, key = "v" },
           mnemonic = "⇧⌘V — the system's paste-and-match-style key",
           ---@param ctx Ctx
           run = function(ctx)
-              local text = cleaned(ctx)
+              local text, concealed = cleaned(ctx)
               if not text then return end
-              ctx.pasteboardWrite(text)
+              if concealed then ctx.pasteboardWriteConcealed(text)
+              else ctx.pasteboardWrite(text) end
               -- Without the Accessibility grant macOS silently drops the
               -- synthesized cmd+v; the clipboard IS cleaned, so say so
               -- instead of appearing dead (and fire the system prompt).
               if not ctx.axTrusted() then
                   ctx.axPrompt()
                   ctx.alert(ctx.t("alert.cleaned",
-                      "Clipboard cleaned -- paste with cmd+v (grant Accessibility to paste automatically)"))
+                      "Clipboard cleaned -- paste with ⌘V (grant Accessibility to paste automatically)"))
                   return
               end
               -- The settle wait is load-bearing: the user is still holding
               -- cmd+shift from the trigger; synthesizing cmd+v immediately
               -- would merge into cmd+shift+v and re-trigger this action.
+              local target = ctx.pasteTarget()
               ctx.afterSeconds(PASTE_SETTLE_SECONDS, function()
-                  ctx.keyStroke({ "cmd" }, "v")
+                  if ctx.canPaste(target) then ctx.keyStroke({ "cmd" }, "v") end
               end)
           end },
         { id = "type", label = "Type clipboard as keystrokes", icon = "keyboard",

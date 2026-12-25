@@ -61,8 +61,8 @@ only through the seam, never `native.*`.
 **`app/platform/lua/` tiers** (the dir is FLAT; this is the layering `ls` does
 not show): **SEAM** = `adapter.lua` (the only file here that reaches `native.*`).
 **CORE / stateful** = `ctx`, `registry`, `registry_view`, `triggers`, `manifest`,
-`modal`, `window_ops`, `window_history` (hold state + lifecycle; features never
-`require` them). `registry_view` is the registry's read model -- stateless
+`modal`, `window_ops`, `window_history`, `feature_stats` (hold state + lifecycle;
+features never `require` them). `registry_view` is the registry's read model -- stateless
 itself, but registry-injected and firmly off the feature allowlist. `window_ops` owns the live focused-window move +
 "pointer-follows-window" policy (`ctx.window.setFrame` delegates to it); the
 registry injects its pointer-follow predicate at boot. It ALSO owns the
@@ -82,7 +82,9 @@ key a lease by and no pointer fallback. A guard case fails a new FEATURE that
 moves a window without consulting it; it is a per-file scan, so it does not
 catch a new unGATED ACTION inside a feature that already consults it elsewhere. `window_history` is the
 single-step window-undo engine behind `ctx.window.undoLast` (only `window_ops`
-requires it). **SUBSYSTEM** = the automation rules engine
+requires it). `feature_stats` counts the user's own fires of built-in features for the OPT-IN statistics the
+update check carries (only `registry` requires it; `FeatureStats.swift` is the
+Swift half, and nothing is counted or sent until the user says yes). **SUBSYSTEM** = the automation rules engine
 (`rules` + `signals` + `effects` -- domain logic that, like core, requires the
 adapter's high-level surface but never touches `native.*` directly -- only
 `adapter.lua` does that), plus `i18n` (locale-injected, internal), `text`
@@ -142,7 +144,11 @@ onto `platform.windows`, which the `window_*` features ride.
   argument order load-bearing, and no author knows which language needs a different
   one (Chinese wants "把 <display> 的壁纸设为 <color>"). One slot needs no number.
   Both rules are GATED (i18n_parity.lua + LocalizationTests), so a new feature that
-  breaks them fails the build. Get the current time only from
+  breaks them fails the build. **Text the app shows names a modifier key by its Mac
+  glyph** (⌥ ⌃ ⌘ ⇧), never by its config name (alt, ctrl, cmd): a runtime modifier
+  goes through `hotkeys.modGlyphs`, static copy writes the glyph;
+  `test/cases/_integration/modifier_glyphs.lua` and run.lua's per-case modifier
+  tripwire enforce it. Get the current time only from
   `ctx.now()` (never bare `os.time()`/`os.date()`, which read the uncontrolled
   wall clock and tests can't drive); `os.date`/`os.time` are fine for FORMATTING
   or decomposing a time you already got from `ctx.now()`. (Exception: a
@@ -338,6 +344,15 @@ onto `platform.windows`, which the `window_*` features ride.
 - **Tests/HammerdeckTests/** -- integration tests against the REAL bridge
   (no fake adapter): boots the Lua platform in-process via `swift test`.
 - **Sources/CLua/** -- vendored Lua 5.4.7. Do NOT hand-edit. See `Sources/CLua/VENDOR.md`.
+- **windows/** -- a second host (C#/.NET, Lua 5.4 via KeraLua) running the SAME
+  `app/` Lua on Windows; `windows/README.md`. Its bridge (`windows/src/HammerdeckWin/
+  Bridge/`) is the Windows twin of LuaState.swift + Native*.swift and falls under the
+  inviolable rule the same way. It loads only the features listed in
+  `windows/lua/boot.lua` (today: usage_stats). So shared Lua must stay
+  OS-neutral: no `^/`-only absolute-path checks (a Windows home is `C:/...`), and no
+  parsing of a macOS-only window-title format without the Windows form beside it
+  (`usage_stats/store.lua` has both fixes). Not built by CI. `dotnet test
+  windows/HammerdeckWin.slnx` on a Windows machine covers it.
 
 ## Build / run
 
@@ -357,12 +372,14 @@ package.sh and CI all source it, and package.sh refuses to sign a binary whose
 slices do not record it. A bare `swift build` still links mis-stamped.
 
 **`swift test` is not only for Swift/seam changes -- a pure-Lua feature can turn
-it red.** Two integration tests read the LIVE on-disk catalog rather than any
+it red.** Some integration tests read the LIVE on-disk catalog rather than any
 Swift you edited: `testEveryGalleryFeatureHasAPreview` (a feature with no
-`FeatureArchetype` case and no `previewExempt` entry) and
-`testFeaturePageRosterMatchesDeclarations` (a `page` in feature.json with no
-registered provider, or the reverse). CI runs it on every push, so run it
-for any new or renamed feature too, not just seam work.
+`FeatureArchetype` case and no `previewExempt` entry),
+`testEveryActionPreviewIsDecided` (an action of a multi-action feature with
+neither a scene in `FeatureArchetype.actionPreview` nor a listed reason to show
+the feature's loop) and `testFeaturePageRosterMatchesDeclarations` (a `page` in
+feature.json with no registered provider, or the reverse). CI runs it on every
+push, so run it for any new or renamed feature or action too, not just seam work.
 
 Use `scripts/test-swift.sh` rather than piping `swift test` into a filter. A
 pipeline reports the LAST command's status, so `swift test | grep` exits 0 even
@@ -381,7 +398,15 @@ then STOP and let the user verify the behavior in the live app before moving on
 commit signal). The user has standing opt-in to this restart, so it overrides the
 "ask before restarting the running instance" caution below for the normal
 change-verify loop; still avoid restarting mid-way through work the user is
-actively watching without a heads-up.
+actively watching without a heads-up. Give them steps that reach the CHANGED
+branch: the nearest-looking setup they already have can run a different path
+and read as a pass. When that branch needs state they may not have (a rule of a
+given kind, an option value), stage it yourself with the app stopped: `defaults
+export Hammerdeck` a backup to the scratchpad, then ADD the fixture -- rules are
+ONE JSON string under `hammerdeck.rules`, so append a disabled rule to it and
+write the whole string back, never a bare array. Afterwards remove only that
+rule, by its id, and write back any option's previous value; never `defaults
+delete` the key.
 
 `swift test` is QUIET by default: the tests that show real panels, synthesize
 system keystrokes, or touch the login Keychain are SKIPPED (all gated behind the
@@ -542,3 +567,17 @@ Two folders, told apart by looking -- there is no rules file to decode.
   content behind at the old path, and a DELETED one survives in history where no
   check of the working tree can see it. Only a full history rewrite removes it.
   So the rule is: never commit it in the first place.
+- **The commit message publishes too.** `scripts/hooks/commit-msg` runs the same
+  scan over it, plus the private names listed in `.git/info/private-names` -- a
+  local file, never committed, because a committed list of private names would
+  publish them. Git skips commit-msg on a cherry-pick, a plain rebase, a squash
+  and `--no-verify`, so `scripts/hooks/pre-push` scans every commit and tag
+  message again on its way out. Linked worktrees share the list; a clone without
+  it (CI, a fresh checkout) skips the private-name check.
+  `scripts/hooks/test-hooks.sh`, which CI runs, proves the hooks still block what
+  they must.
+- **Public copy states what the code does** (`site/`, README, SECURITY.md). Check
+  every claim about Hammerdeck against the code -- a feature's `defaultTrigger` /
+  `defaultEnabled`, the label strings in the Swift views, what `FeatureStats.swift`
+  sends -- never against other copy: a sentence copied from the README carries its
+  error onto every page that reuses it.

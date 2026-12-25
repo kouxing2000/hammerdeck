@@ -39,6 +39,8 @@ local REFRESH_SECONDS     = 60        -- widget refresh cadence
 local CONTEXT_SECONDS     = 30        -- poll for tab/project switches (donor)
 local MIN_SESSION_SECONDS = 30        -- ignore rapid wake/sleep blips
 local MIN_ENTRY_SECONDS   = 30        -- drop sub-30s apps from the CSV
+local APPS_HEADER = "app,context,seconds"
+local SESSIONS_HEADER = "wake_time,sleep_time,duration_min"
 local TOP_APPS            = 5         -- widget shows this many rows
 local TOP_CONTEXTS        = 3         -- context sub-rows per app (donor)
 local IDLE_POLL_SKIP      = 5 * 60    -- skip context polling while idle
@@ -79,12 +81,15 @@ local function start(ctx)
         dayCache = {},    -- date -> total secs (past days never change)
         widget   = nil,   -- live desktop widget handle (when shown)
         ctxGen   = {},     -- app -> newest issued context-read id (drops stale answers)
+        unsavedDays = {},  -- past date -> its appTime, when its last write failed
+        sessionRows = {},  -- { day, line } session rows not on disk yet
     }
     shared.st = st
 
     -- What is the app looking at right now? Browsers: the active tab's
-    -- domain. Editors: the project name from the window title (donor format
-    -- "file — Project", with any " [SSH: ...]"-style suffix stripped).
+    -- domain. Editors: the project name from the window title (macOS "file —
+    -- Project" or Windows "file - Project - Visual Studio Code", any
+    -- " [SSH: ...]"-style suffix stripped; store.projectFromTitle).
     -- ASYNC -- cb(context). The browser branch is a subprocess round-trip (~0.3-0.5s),
     -- because reading a browser's active tab SYNCHRONOUSLY blocked the main thread
     -- for ~1s (and up to 6.7s) on every activation -- the app's worst stall, found
@@ -119,12 +124,8 @@ local function start(ctx)
                 cb(getDomain(url) or "")
             end)
         elseif EDITOR_APPS[app] then
-            local title = ctx.window.title() or ""
-            local project = title:match(" — (.+)$")
-            if project then
-                project = project:match("^([^%[]+)") or project
-                return cb(project:match("^%s*(.-)%s*$"))
-            end
+            local project = store.projectFromTitle(ctx.window.title())
+            if project then return cb(project) end
         end
         return cb("")
     end
@@ -161,23 +162,59 @@ local function start(ctx)
         st.appTime[key] = (st.appTime[key] or 0) + (elapsed - idle)
     end
 
-    local function writeApps(d)
-        if not next(st.appTime) then return end
+    -- A write can fail now and work later: on Windows a CSV open in Excel is locked,
+    -- and the folder may be on a drive that is unplugged. So both writers report
+    -- failure, and what they could not save is kept for the next flush (retryUnsaved).
+    local function writeApps(d, appTime)
+        if not next(appTime) then return true end
         ctx.mkdir(monthDir(d))
         local rows = {}
-        for key, secs in pairs(st.appTime) do
+        for key, secs in pairs(appTime) do
             local app, context = key:match("^(.-)\t(.*)$")
             rows[#rows + 1] = { app = app or key, context = context or "", secs = secs }
         end
         table.sort(rows, function(a, b) return a.secs > b.secs end)
-        local out = { "app,context,seconds" }
+        local out = { APPS_HEADER }
         for _, r in ipairs(rows) do
             if r.secs >= MIN_ENTRY_SECONDS then
                 out[#out + 1] = store.csvField(r.app) .. "," .. store.csvField(r.context)
                     .. "," .. math.floor(r.secs)
             end
         end
-        ctx.fileWrite(appsPath(d), table.concat(out, "\n") .. "\n")
+        if ctx.fileWrite(appsPath(d), table.concat(out, "\n") .. "\n") then return true end
+        ctx.log("could not write the app times of " .. d .. "; keeping them for the next flush")
+        return false
+    end
+
+    local function appendSession(day, line)
+        local path = sessionsPath(day)
+        ctx.mkdir(monthDir(day))
+        if not ctx.fileExists(path) and not ctx.fileAppend(path, SESSIONS_HEADER) then
+            return false
+        end
+        return ctx.fileAppend(path, line)
+    end
+
+    -- Append the queued session rows, oldest first; true when none is left.
+    local function saveSessions()
+        local left = {}
+        for _, r in ipairs(st.sessionRows) do
+            if not appendSession(r.day, r.line) then left[#left + 1] = r end
+        end
+        st.sessionRows = left
+        if #left == 0 then return true end
+        ctx.log("could not write " .. #left .. " session(s); keeping them for the next flush")
+        return false
+    end
+
+    local function retryUnsaved()
+        for d, appTime in pairs(st.unsavedDays) do
+            if writeApps(d, appTime) then
+                st.unsavedDays[d] = nil
+                st.dayCache[d] = nil     -- its total was read while the file was behind
+            end
+        end
+        if #st.sessionRows > 0 then saveSessions() end
     end
 
     -- At midnight, save the old day's pending time before resetting.
@@ -185,7 +222,9 @@ local function start(ctx)
         local today = dateStr(ctx.now())
         if st.appDate and st.appDate ~= today then
             flushCurrent()
-            writeApps(st.appDate)
+            if not writeApps(st.appDate, st.appTime) then
+                st.unsavedDays[st.appDate] = st.appTime
+            end
             st.appTime = {}
         end
         st.appDate = today
@@ -258,9 +297,8 @@ local function start(ctx)
     end
     shared.snapshot = snapshot
 
-    -- Retention: delete month dirs older than keepMonths (0 = keep forever).
-    -- Runs at most once per day, piggybacked on the flush cadence. Deletion
-    -- goes through the CURATED removeSubdir (base must be under home).
+    -- The storage root may be shared. Only expire files matching both our
+    -- daily layout and the header written for that kind of record.
     local function sweepRetention()
         local keep = ctx.opt("keepMonths")
         if not keep or keep <= 0 then return end
@@ -270,14 +308,22 @@ local function start(ctx)
         for k = keep, keep + 23 do
             local m = { year = t.year, month = t.month - k, day = 1, hour = 12 }
             local ym = os.date("%Y-%m", os.time(m))
-            ctx.removeSubdir(base, ym)
+            local headers = {}
+            local days = os.date("*t", os.time({ year = t.year, month = t.month - k + 1, day = 0 })).day
+            for day = 1, days do
+                local date = string.format("%s-%02d", ym, day)
+                headers[date .. ".csv"] = SESSIONS_HEADER
+                headers[date .. "-apps.csv"] = APPS_HEADER
+            end
+            ctx.removeSubdir(base, ym, headers)
         end
     end
 
     local function flushAll()
         rollover()
         flushCurrent()
-        writeApps(st.appDate)
+        writeApps(st.appDate, st.appTime)
+        retryUnsaved()
         sweepRetention()
     end
     shared.flushAll = flushAll
@@ -358,16 +404,16 @@ local function start(ctx)
         -- this reason -- only the session row was keyed to the wrong day.
         local sessionDay = dateStr(now - dur)
         rollover()
-        ctx.mkdir(monthDir(sessionDay))
-        if not ctx.fileExists(sessionsPath(sessionDay)) then
-            ctx.fileAppend(sessionsPath(sessionDay), "wake_time,sleep_time,duration_min")
-        end
-        ctx.fileAppend(sessionsPath(sessionDay),
-            os.date("%H:%M:%S", now - dur) .. "," .. os.date("%H:%M:%S", now)
-            .. "," .. math.floor(dur / 60 + 0.5))
+        local minutes = math.floor(dur / 60 + 0.5)
+        st.sessionRows[#st.sessionRows + 1] = {
+            day = sessionDay,
+            line = os.date("%H:%M:%S", now - dur) .. "," .. os.date("%H:%M:%S", now)
+                .. "," .. minutes,
+        }
+        local saved = saveSessions()
         -- Still st.appDate: the accumulator holds only post-rollover time.
-        writeApps(st.appDate)
-        ctx.log("session recorded (" .. math.floor(dur / 60 + 0.5) .. " min)")
+        writeApps(st.appDate, st.appTime)
+        if saved then ctx.log("session recorded (" .. minutes .. " min)") end
     end
     shared.recordSession = recordSession
 

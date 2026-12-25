@@ -3,9 +3,10 @@
 -- Alt-Tab replacement: searchable window switcher ordered by focus recency
 -- (ported from the author's prior Hammerspoon config). Invoke once to
 -- open; invoke again while open to cycle forward; release the cycle modifier
--- to pick. Backward is shift+tab / option+arrows, handled by the chooser
--- panel itself (ChooserPanel's key monitor), so it works whatever key the
--- trigger is bound to. There is deliberately NO "cycle backward" action
+-- to pick -- always, even on a quick tap (see platform.cyclingChooser); only
+-- typing keeps the panel open. Backward is shift+tab / option+arrows, handled
+-- by the chooser panel itself (ChooserPanel's key monitor), so it works
+-- whatever key the trigger is bound to. There is deliberately NO "cycle backward" action
 -- (dropped 2026-07-20): on open it duplicated this action exactly (the open
 -- branch never read the direction), and its default ⌥` grabbed the option+`
 -- dead key (grave accents) system-wide. Window rows carry the screen name on
@@ -17,6 +18,7 @@
 -- Release-to-pick watches the modifier of the hotkey that fired this action
 -- (shared with tab_switcher; nil when fired without a hotkey -> pick on Enter).
 local cycleModifier = require("platform.hotkeys").cycleModifier
+local modGlyphs = require("platform.hotkeys").modGlyphs
 -- Shared release-to-pick mechanics (also drives tab_switcher).
 local cyclingChooser = require("platform.cyclingChooser")
 
@@ -59,10 +61,76 @@ local function pulseScreen(ctx, st, frame)
         .. tostring(frame.index) .. " (" .. tostring(frame.name) .. ")")
 end
 
+-- Per-enable state, memoized on the ctx: start() and every action fire share it.
+-- `lastUse` maps a window's stable CGWindowID to the sequence number of its last
+-- focus -- one integer per window focused since enable, gone with the ctx.
+---@param ctx Ctx
+local function state(ctx)
+    return ctx.perEnable(function()
+        return { chooser = nil, altTimer = nil, lastUse = {}, seq = 0, focusSettle = nil }
+    end)
+end
+
+-- Record that the window focused right now is the most recently used one.
+---@param ctx Ctx
+local function stamp(ctx, st)
+    local wid = ctx.window.focusedWid()
+    if wid and wid ~= 0 then
+        st.seq = st.seq + 1
+        st.lastUse[wid] = st.seq
+    end
+end
+
+-- Focus recency, the order the list is shown in. ctx.window.list() is the OS's
+-- front-to-back STACKING order, and that is not recency: activating an app
+-- (⌘Tab, the Dock) lifts ALL of its windows in one block, so a stacking-ordered
+-- list clumps each app's windows together. Most recently focused first; windows
+-- not focused since enable follow, in stacking order. table.sort is not stable,
+-- so the stacking position is the explicit tie-break.
+local function byRecency(windows, lastUse)
+    local sorted, pos = {}, {}
+    for i, w in ipairs(windows) do sorted[i] = w; pos[w] = i end
+    table.sort(sorted, function(a, b)
+        local ua, ub = lastUse[a.wid] or 0, lastUse[b.wid] or 0
+        if ua ~= ub then return ua > ub end
+        return pos[a] < pos[b]
+    end)
+    return sorted
+end
+
+-- The history behind byRecency: an app activation and a within-app focus move
+-- (⌘`) are separate events, and only both together see every switch. Each
+-- stamps now AND once more after a short settle: a cross-app activation can fire
+-- before the new app's focused window resolves (focusedWid reads 0, or briefly
+-- the OLD app's window), and the activation is the only signal that switch
+-- sends -- without the re-read the window just switched to is never stamped
+-- (window_fan's syncFocus cures the same race the same way).
+---@param ctx Ctx
+local function start(ctx)
+    local st = state(ctx)
+    local function onFocus()
+        stamp(ctx, st)
+        if st.focusSettle then st.focusSettle.stop() end
+        st.focusSettle = ctx.afterSeconds(0.12, function()
+            st.focusSettle = nil
+            stamp(ctx, st)
+        end)
+    end
+    ctx.onAppActivated(onFocus)
+    ctx.window.onFocusChanged(onFocus)
+    stamp(ctx, st)
+end
+
 ---@param ctx Ctx
 local function jump(ctx)
-    -- Per-enable state, memoized on the ctx.
-    local st = ctx.perEnable(function() return { chooser = nil, altTimer = nil } end)
+    local st = state(ctx)
+    -- Sample the modifier FIRST, before any slow work (building the panel on the
+    -- first fire, the AX listing): a quick tap can be over by the time that work
+    -- returns, and it must still switch (cyclingChooser's model -- release
+    -- always commits). `mod` comes from the BOUND trigger, so a menubar fire has
+    -- one too; only the held sample tells the two apart.
+    local mod = cycleModifier(ctx.actionTrigger("main"))
+    local heldAtFire = mod ~= nil and ctx.isModifierHeld(mod)
 
     if not st.chooser then
         st.chooser = ctx.chooser {
@@ -85,19 +153,19 @@ local function jump(ctx)
     if st.chooser.isVisible() then
         -- Repeat invocation while open: cycle forward (backward is the
         -- panel's own shift+tab / option+arrows); the panel wraps against
-        -- the visible rows. armRelease self-gates on the modifier.
-        local mod = cycleModifier(ctx.actionTrigger("main"))
-        st.chooser.setPlaceholder(mod
-            and ctx.t("chooser.release", "Release %s to switch · type to filter · ⇧⇥ back", mod)
-            or ctx.t("chooser.pressEnter", "Press Enter to switch"))
+        -- the visible rows.
         st.chooser.step(1)
-        st.releaseGrace = 0   -- cycling expressed intent: release commits at once
-        -- Gate on the modifier actually being held (parity with tab_switcher's
+        -- Gate on the modifier being down at fire (parity with tab_switcher's
         -- armAutoJump): a menubar re-invoke with nothing held must wait for
         -- Enter, not insta-pick the stepped row on the next poll tick.
-        if mod and ctx.isModifierHeld(mod) then
+        if heldAtFire then
             cyclingChooser.armRelease(ctx, st.chooser, st, mod)
         end
+        -- The hint states what a release does NOW -- armed by this press or by
+        -- the open -- so a menubar re-invoke is never told to release a key.
+        st.chooser.setPlaceholder((st.altTimer and mod)
+            and ctx.t("chooser.release", "Release %s to switch · type to filter · ⇧⇥ back", modGlyphs({ mod }))
+            or ctx.t("chooser.pressEnter", "Press Enter to switch"))
     else
         local windows = ctx.window.list()
         if #windows == 0 then
@@ -128,6 +196,17 @@ local function jump(ctx)
                               windows[1].y + windows[1].h / 2)
             or nil
 
+        -- Stamp the focused window first: a missed focus event must not cost
+        -- row 1, which the preselect below assumes is the current window.
+        stamp(ctx, st)
+        windows = byRecency(windows, st.lastUse)
+        local known = 0
+        for _, w in ipairs(windows) do
+            if st.lastUse[w.wid] then known = known + 1 end
+        end
+        ctx.log("opened: " .. #windows .. " windows, " .. known
+            .. " by focus history, the rest by stacking order")
+
         local choices = {}
         for _, w in ipairs(windows) do
             local parts = {}
@@ -157,18 +236,17 @@ local function jump(ctx)
         st.chooser.show()
         -- Row 1 is the currently-focused window; preselect the previous one.
         if #choices >= 2 then st.chooser.setSelectedRow(2) end
-        -- Held-modifier preview (parity with tab_switcher): opening with the
-        -- trigger's cycle modifier still held arms release-to-pick, so
-        -- ⌥Tab-hold-release flicks straight to the previous window -- no
-        -- second cycle, no Enter. Gated on the modifier actually being held
-        -- (a menubar / chord fire waits for Enter), with a TAP GRACE: a
-        -- release within the first ticks means "I wanted the panel" -- it
-        -- stays open in filter/browse mode instead of insta-picking row 2.
-        local mod = cycleModifier(ctx.actionTrigger("main"))
-        if mod and ctx.isModifierHeld(mod) then
+        -- Release-to-pick (parity with tab_switcher): fired with the trigger's
+        -- modifier down, a release -- tap or hold -- switches to the selected
+        -- row, so ⌥Tab alone flicks to the previous window. Typing keeps the
+        -- panel open. A fire with no modifier down (menubar / chord) waits
+        -- for Enter.
+        ctx.log("open: release-to-pick " .. (heldAtFire and ("armed (" .. mod .. " down at fire)")
+            or mod and ("off (" .. mod .. " up at fire)")
+            or "off (trigger has no cycle modifier)"))
+        if heldAtFire then
             st.chooser.setPlaceholder(
-                ctx.t("chooser.release", "Release %s to switch · type to filter · ⇧⇥ back", mod))
-            st.releaseGrace = 3
+                ctx.t("chooser.release", "Release %s to switch · type to filter · ⇧⇥ back", modGlyphs({ mod })))
             cyclingChooser.armRelease(ctx, st.chooser, st, mod)
         end
     end
@@ -179,13 +257,14 @@ return {
     id          = "window_switcher",
 
     options = {},
+    start = start,
 
     actions = {
         -- id "main" keeps pre-multi-action stored trigger keys valid.
         { id = "main", label = "Switch to a window", icon = "macwindow.on.rectangle",
-          description = "Tap to browse -- type to filter, Enter to switch. Hold and "
-              .. "release once the panel shows to jump straight to the previous "
-              .. "window. Press again to cycle; ⇧Tab steps back.",
+          description = "Tap to flick back to the previous window. Hold to see the "
+              .. "list: press again to cycle (⇧Tab steps back), release to switch. "
+              .. "Type while holding to search -- the panel then stays open until Enter.",
           defaultTrigger = { type = "hotkey", mods = { "alt" }, key = "tab" },
           mnemonic = "⌥Tab — mirrors ⌘Tab, but for windows",
           run = jump },

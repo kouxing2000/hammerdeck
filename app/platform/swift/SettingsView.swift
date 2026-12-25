@@ -17,6 +17,9 @@ import AppKit
 /// to a feature's detail (set selectedFeatureId, switch to this tab).
 struct SettingsPane: View {
     @ObservedObject var store: SettingsStore
+    /// Opens a feature's own Homepage page (the shell owns navigation). Nil hides
+    /// the link, for a host that has no page to open.
+    var openPage: ((String) -> Void)? = nil
 
     /// Sentinel selection id for the host-level "General" pane (app preferences
     /// that are not a Lua feature -- Caps->Hyper, Show in Dock).
@@ -84,7 +87,7 @@ struct SettingsPane: View {
                     // open) belongs to the feature being shown -- without it SwiftUI
                     // reuses one instance across sidebar selections and the disclosure
                     // state of the last feature carries onto the next.
-                    FeatureDetail(store: store, feature: feature)
+                    FeatureDetail(store: store, feature: feature, openPage: openPage)
                         .id(feature.id)
                 } else {
                     Text(Strings.t("settings.select_feature", default: "Select a feature"))
@@ -316,6 +319,7 @@ enum DeveloperSectionDisclosure {
 /// the next render. @State seeds from the live prefs on appear.
 private struct GeneralSettingsDetail: View {
     @ObservedObject var store: SettingsStore
+    @ObservedObject private var hyper = CapsHyperTap.shared
     /// The live sidebar search text. The two developer sections below are
     /// collapsed by default, and search does NOT filter this pane -- it only
     /// decides whether the General row appears in the sidebar (see
@@ -338,6 +342,7 @@ private struct GeneralSettingsDetail: View {
     @State private var testFeedHost = Updater.shared.testFeedHost
     // Ours, not Sparkle's -- the delegate reads the same key on every check.
     @State private var receivesBeta = Updater.shared.receivesBeta
+    @State private var sharesStats = FeatureStats.isSharing
     @State private var language = LocalePreference.override
     @State private var showRestartPrompt = false
     @State private var extensionsDir = ExtensionsPreference.dir
@@ -361,26 +366,6 @@ private struct GeneralSettingsDetail: View {
     var body: some View {
         ScrollViewReader { proxy in
         Form {
-            Section(Strings.t("settings.keyboard", default: "Keyboard")) {
-                Toggle(Strings.t("settings.caps_hyper_toggle", default: "Caps Lock acts as Hyper (⌘⌥⌃)"), isOn: $capsHyper)
-                    .onChange(of: capsHyper) { on in CapsHyperPreference.userToggle(to: on) }
-                Text(Strings.t("settings.caps_hyper_caption", default: "Hold Caps Lock as the ⌘⌥⌃ Hyper modifier so Hyper shortcuts are a one-key press. Double-tap Caps Lock for its normal lock. Remaps Caps Lock and needs Accessibility."))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !behaviorPreferences.isEmpty {
-                Section(Strings.t("settings.behavior", default: "Behavior")) {
-                    ForEach(behaviorPreferences) { pref in
-                        Toggle(pref.name, isOn: Binding(
-                            get: { pref.enabled },
-                            set: { store.requestSetEnabled(pref.id, $0) }
-                        ))
-                        Text(pref.description)
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
             Section(Strings.t("settings.app", default: "App")) {
                 // Absent in a dev `swift run`: no packaged Info.plist means no
                 // SUFeedURL, so there is no updater to configure. Same reasoning as
@@ -400,6 +385,21 @@ private struct GeneralSettingsDetail: View {
                     Text(Strings.t("settings.beta_channel_caption", default: "Every release is offered here first, before it goes out to everyone. Betas are signed and verified exactly like a release, but they have had less use -- turn this off at any time to go back to the general releases."))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Toggle(Strings.t("settings.share_stats", default: "Share feature statistics with update checks"), isOn: $sharesStats)
+                        .onChange(of: sharesStats) { on in
+                            // Our own refresh writes the same value back; only a
+                            // real flip is the user's answer.
+                            guard on != FeatureStats.isSharing else { return }
+                            FeatureStats.setSharing(on)
+                        }
+                    Text(Strings.t("settings.share_stats_caption", default: "Sends which features are on, roughly how often each was used, your macOS version and a random ID -- never window titles, app names, websites or anything you type. Every update check reaches our website's log with your IP address, shared or not."))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if sharesStats {
+                        Button(Strings.t("settings.share_stats_reset", default: "Reset ID")) {
+                            FeatureStats.resetID()
+                        }
+                    }
                     // Only ever visible on a copy someone pointed at another
                     // feed from a terminal. Nothing we ship does that, and this
                     // exists for the way BACK: the redirect survives updates,
@@ -459,7 +459,7 @@ private struct GeneralSettingsDetail: View {
                 }
                 Toggle(Strings.t("settings.show_in_dock", default: "Show in Dock"), isOn: $showInDock)
                     .onChange(of: showInDock) { on in DockPreference.set(on); DockPreference.apply() }
-                Text(String(format: Strings.t("settings.dock_caption", default: "Keep a %@ icon in the Dock (and a Cmd-Tab entry); click it to open Home. Off = a pure menubar app."), AppInfo.displayName))
+                Text(String(format: Strings.t("settings.dock_caption", default: "Keep a %@ icon in the Dock (and a ⌘Tab entry); click it to open Home. Off = a pure menubar app."), AppInfo.displayName))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Picker(Strings.t("settings.appearance", default: "Appearance"), selection: $appearance) {
@@ -491,6 +491,36 @@ private struct GeneralSettingsDetail: View {
                 Text(String(format: Strings.t("settings.language_caption", default: "Pick the app language, or follow the macOS system language. Relaunch %@ to fully apply a change."), AppInfo.displayName))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            Section(Strings.t("settings.keyboard", default: "Keyboard")) {
+                Toggle(Strings.t("settings.caps_hyper_toggle", default: "Caps Lock acts as Hyper (⌘⌥⌃)"), isOn: $capsHyper)
+                    .onChange(of: capsHyper) { on in CapsHyperPreference.userToggle(to: on) }
+                Text(Strings.t("settings.caps_hyper_caption", default: "Hold Caps Lock as the ⌘⌥⌃ Hyper modifier so Hyper shortcuts are a one-key press. Double-tap Caps Lock for its normal lock. Remaps Caps Lock and needs Accessibility."))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if hyper.isPausedForSecureInput {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(CapsHyperTap.secureInputPauseTitle, systemImage: "exclamationmark.circle")
+                            .fontWeight(.semibold)
+                        Text(hyper.secureInputPauseHelp)
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !behaviorPreferences.isEmpty {
+                Section(Strings.t("settings.behavior", default: "Behavior")) {
+                    ForEach(behaviorPreferences) { pref in
+                        Toggle(pref.name, isOn: Binding(
+                            get: { pref.enabled },
+                            set: { store.requestSetEnabled(pref.id, $0) }
+                        ))
+                        Text(pref.description)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             // The two developer sections sit LAST, and collapsed. Hammerdeck's
             // promise is config-and-select ("lowers the bar from write Lua"),
@@ -651,6 +681,7 @@ private struct GeneralSettingsDetail: View {
             openAtLogin = LoginItem.isEnabled || LoginItem.needsApproval
             loginItemError = nil
             receivesBeta = Updater.shared.receivesBeta
+            sharesStats = FeatureStats.isSharing
             appearance = AppearancePreference.mode
             language = LocalePreference.override
             extensionsDir = ExtensionsPreference.dir
@@ -753,12 +784,14 @@ private let kAboutAnchor = "feature-detail-about"
 private struct FeatureDetail: View {
     @ObservedObject var store: SettingsStore
     let feature: FeatureInfo
+    let openPage: ((String) -> Void)?
 
     @State private var aboutExpanded: Bool
 
-    init(store: SettingsStore, feature: FeatureInfo) {
+    init(store: SettingsStore, feature: FeatureInfo, openPage: ((String) -> Void)?) {
         self.store = store
         self.feature = feature
+        self.openPage = openPage
         // A pure service with no options has nothing else to show; opening
         // About makes the pane a page instead of a stack of closed doors. A
         // module that never LOADED also has no options and no actions, but its
@@ -801,7 +834,7 @@ private struct FeatureDetail: View {
                     // Naming the page in-content identifies it without touching the
                     // window, and keeps DebugShot captures (which render this form
                     // alone, no sidebar) self-identifying.
-                    FeatureDetailHeader(store: store, feature: feature) {
+                    FeatureDetailHeader(store: store, feature: feature, openPage: openPage) {
                         withAnimation { aboutExpanded = true }
                     }
                 }
@@ -880,6 +913,7 @@ private struct FeatureDetail: View {
 private struct FeatureDetailHeader: View {
     @ObservedObject var store: SettingsStore
     let feature: FeatureInfo
+    let openPage: ((String) -> Void)?
     /// Opens (and scrolls to) the About section -- owned by the parent, since
     /// the section it reveals is the parent's.
     let showAbout: () -> Void
@@ -941,8 +975,23 @@ private struct FeatureDetailHeader: View {
                         }
                     }
                     .buttonStyle(.link)
+                    .fontWeight(.medium)
                     .fixedSize()
                 }
+            }
+            // A feature with its own page (the Memory Room editor, the Usage report)
+            // keeps its real controls THERE, not in this generated form -- so the
+            // form says where they are. Same gate as the sidebar entry: no link to a
+            // page the shell would refuse to show (a disabled feature's).
+            if let page = feature.page, let openPage, store.showsPage(feature.id) {
+                Button { openPage(feature.id) } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: page.icon)
+                        Text(String(format: Strings.t("settings.open_page", default: "Open the %@ page"), page.title))
+                        Image(systemName: "chevron.right").font(.caption2)
+                    }
+                }
+                .buttonStyle(.link)
             }
         }
         .padding(.vertical, 2)
@@ -985,6 +1034,7 @@ private struct TriggerRow: View {
         } label: {
             HStack(spacing: 6) {
                 Text(action.label)
+                    .fontWeight(.medium)
                 // The "why this key" hint survives collapsing as a badge -- it is
                 // the one teaching device this layout could otherwise cost, and it
                 // only ever describes the DEFAULT binding (hidden once rebound,
@@ -992,7 +1042,7 @@ private struct TriggerRow: View {
                 if !action.mnemonic.isEmpty && !action.triggerOverridden {
                     Image(systemName: "lightbulb")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .help(action.mnemonic)
                 }
                 Spacer(minLength: 8)
@@ -1000,9 +1050,12 @@ private struct TriggerRow: View {
                 if glyph.isEmpty {
                     Text(Strings.t("settings.no_shortcut", default: "None"))
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 } else {
                     ShortcutPill(glyph: glyph)
+                        .foregroundStyle(.primary)
+                        .overlay(RoundedRectangle(cornerRadius: 5)
+                            .stroke(.primary.opacity(0.12), lineWidth: 0.5))
                 }
             }
             // Without this the glyph pill is a separate element and a
@@ -1066,6 +1119,7 @@ private struct AboutSection: View {
             } label: {
                 HStack(spacing: 6) {
                     Text(Strings.t("settings.about_and_permissions", default: "About & permissions"))
+                        .fontWeight(.semibold)
                     Spacer(minLength: 8)
                     // Names the reach rather than counting it: "Browser, Network"
                     // answers the question the section exists for without opening
@@ -1201,6 +1255,7 @@ private struct OptionEditor: View {
         } label: {
             HStack(spacing: 6) {
                 Text(opt.label)
+                    .fontWeight(.medium)
                 // A subtle "customized" tag flags an edited prompt without
                 // forcing the user to expand each one to check.
                 if store.isOptionOverridden(featureId, opt) {
@@ -1652,7 +1707,7 @@ private struct TriggerEditor: View {
         if !action.mnemonic.isEmpty && !action.triggerOverridden {
             Label(action.mnemonic, systemImage: "lightbulb")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .labelStyle(.titleAndIcon)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

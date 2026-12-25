@@ -107,15 +107,16 @@ REQUIRES_WORDS = {
 }
 
 
-# Rules-engine effects that script another app, so macOS asks for Automation the
-# first time a rule fires one: (effect kind in effects.lua, the ctx method that
-# reaches the same seam call, (seam file, the scripting target it must still
-# contain), label, what it covers). Effects are not features,
+# Rules-engine effects that need a grant of their own -- Automation because they
+# script another app, Full Disk Access because they touch a protected folder:
+# (effect kind in effects.lua, the ctx method that reaches the same seam call or
+# None when no ctx method does, (seam file, the code it must still contain),
+# label, what it covers). Effects are not features,
 # so nothing in feature.json can derive this; the effect's English labels are
 # read from its desc() calls in effects.lua instead, so a renamed or removed
 # effect changes or fails this line rather than leaving it stale.
 EFFECTS_LUA = "app/platform/lua/effects.lua"
-RULES_AUTOMATION = [
+RULES_GRANTS = [
     (
         "setAppearance",
         "ctx.setAppearance",
@@ -124,12 +125,20 @@ RULES_AUTOMATION = [
         "switching the system between dark and light goes through System Events, "
         "so macOS prompts once, the first time a rule does it",
     ),
+    (
+        "emptyTrash",
+        None,
+        ("app/platform/swift/Native+System.swift", "Native.emptyDirectory(trash)"),
+        "Full Disk Access",
+        "emptying the Trash reads a folder macOS protects, and macOS never prompts "
+        "for this one, so switch Hammerdeck on under Privacy & Security yourself",
+    ),
 ]
 
 # Rules-engine effects that need Accessibility, so a rule firing one does nothing
 # until it is granted: (effect kind in effects.lua, the adapter call it reaches,
 # (seam file, the AX-dependent code it must still contain), what to call it).
-# Held to effects.lua and the seam the way RULES_AUTOMATION is: a removed effect,
+# Held to effects.lua and the seam the way RULES_GRANTS is: a removed effect,
 # a rerouted call or a seam that stops depending on the grant fails the build
 # rather than leaving the permissions line stale. Named by hand rather than from
 # desc(): several of these labels are templates ("Move %1$s to %2$s").
@@ -145,6 +154,19 @@ RULES_ACCESSIBILITY = [
      ("app/platform/swift/Native+Input.swift", 'guard inputTrusted("lock_screen")'), "locking the screen"),
     ("mediaKey", "adapter.mediaKey(",
      ("app/platform/swift/Native+Input.swift", 'guard inputTrusted("media_key")'), "media keys"),
+]
+
+# Grants a feature asks for only for an extra -- the feature works without them,
+# so they are no `requires` (which the Settings badge reads as "does not work
+# until granted"): (feature id, the file that asks, the call it makes, label, what
+# it covers). Held to that file the way RULES_GRANTS is held to the seam, and the
+# ask itself is held to that one caller, so a second feature asking fails here
+# instead of going unlisted.
+OPTIONAL_GRANTS = [
+    ("memory_room", "app/features/memory_room/swift/RoomPanel.swift", "Native.requestWindowCapture()",
+     "Screen Recording (optional)",
+     "to show a window's picture while you point at it; macOS asks the first time, "
+     "and everything else works without it"),
 ]
 
 
@@ -208,6 +230,7 @@ def load_features():
 
         out.append(
             {
+                "id": fdir.name,
                 "name": clean(d.get("name", ""), "name", fdir.name),
                 "description": clean(d.get("description", ""), "description", fdir.name),
                 "category": clean(d.get("category", "general"), "category", fdir.name),
@@ -341,9 +364,9 @@ def permissions(features):
     the `browser` capability, since every browser read drives Chrome/Safari over
     AppleScript. A hand-kept list of names here went stale the way the catalog
     did, so neither is kept by hand. The rules engine is not a feature, but an
-    effect that scripts another app prompts for Automation too; RULES_AUTOMATION
-    names those, each held to effects.lua so the line dies with the effect rather
-    than outliving it. Effects that need Accessibility join that line the same
+    effect that scripts another app or reads a protected folder needs a grant
+    too; RULES_GRANTS names those, each held to effects.lua so the line dies with
+    the effect rather than outliving it. Effects that need Accessibility join that line the same
     way, from RULES_ACCESSIBILITY.
     """
     ordered = [f for _, items in sections(features) for f in items]
@@ -368,21 +391,37 @@ def permissions(features):
             "AppleScript, so macOS prompts once per browser",
             browser,
         ))
+    swift_src = {
+        path: path.read_text(encoding="utf-8") for path in sorted(ROOT.glob("app/**/*.swift"))
+    }
+    for fid, src_file, call, label, covers in OPTIONAL_GRANTS:
+        if call not in (ROOT / src_file).read_text(encoding="utf-8"):
+            die(f"{src_file} no longer contains {call}, so the '{label}' line may be false")
+        ask = call.split(".")[-1].split("(")[0]
+        others = [str(p.relative_to(ROOT)) for p, src in swift_src.items()
+                  if p != ROOT / src_file and f"{ask}(" in src and f"func {ask}(" not in src]
+        if others:
+            die(f"{', '.join(others)} call {ask} too, which the '{label}' line does not name")
+        names = [f["name"] for f in ordered if f["id"] == fid]
+        if not names:
+            die(f"OPTIONAL_GRANTS names feature '{fid}', which does not exist")
+        out.append((label, covers, names))
     feature_src = {
         path: path.read_text(encoding="utf-8")
         for path in sorted(ROOT.glob("app/features/*/lua/**/*.lua"))
     }
-    for kind, ctx_method, (seam_file, target), label, covers in RULES_AUTOMATION:
+    for kind, ctx_method, (seam_file, target), label, covers in RULES_GRANTS:
         if target not in (ROOT / seam_file).read_text(encoding="utf-8"):
             die(f"{seam_file} no longer contains {target}, so the '{label}' line may be false")
         if not re.search(rf"^\s*{re.escape(kind)} = \{{", effects, re.MULTILINE):
-            die(f"RULES_AUTOMATION names effect '{kind}', which {EFFECTS_LUA} no longer defines")
-        labels = re.findall(rf'desc\("{re.escape(kind)}\.[^"]+",\s*"([^"]+)"\)', effects)
+            die(f"RULES_GRANTS names effect '{kind}', which {EFFECTS_LUA} no longer defines")
+        labels = re.findall(rf'desc\("{re.escape(kind)}(?:\.[^"]+)?",\s*"([^"]+)"\)', effects)
         if not labels:
             die(f"found no desc(\"{kind}.*\", ...) labels in {EFFECTS_LUA} to name the effect by")
         # The line says only rules prompt. A built-in feature calling the same
         # ctx method would prompt too, and this line would then understate it.
-        callers = [p.parent.parent.name for p, src in feature_src.items() if f"{ctx_method}(" in src]
+        callers = [p.parent.parent.name for p, src in feature_src.items()
+                   if ctx_method and f"{ctx_method}(" in src]
         if callers:
             die(f"{', '.join(sorted(set(callers)))} call {ctx_method}, which prompts for {label}; "
                 "the permissions line names only the rules engine -- extend it")

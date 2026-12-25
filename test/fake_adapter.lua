@@ -16,6 +16,8 @@ fake.notifications = {}
 fake.alerts        = {}
 fake.timers        = {}   -- {kind="every"|"after"|"daily", n, fn, stopped}
 fake.hotkeys       = {}   -- {mods, key, fn, stopped}
+---@type (fun(mods: string[], key: string, shadow: boolean?): boolean?)|nil
+fake.rejectHotkey  = nil  -- see adapter.bindHotkey
 fake.chords        = {}   -- {mods, key, follows, fn, stopped}
 fake.watchers      = {}   -- {event, fn, stopped}
 fake.choosers      = {}   -- see adapter.chooser
@@ -23,6 +25,7 @@ fake.dialogs       = {}   -- see adapter.askChoice
 fake.banners       = {}   -- {text, stopped}
 fake.huds          = {}   -- {spec, title, stopped}
 fake.textPrompts   = {}   -- see adapter.askText
+fake.chats         = {}   -- see adapter.chat
 fake.progressBars  = {}   -- {fraction, stopped}
 fake.windows       = {}   -- preset by the test for listWindows()
 fake.focused       = {}   -- focusWindow(id) calls
@@ -135,6 +138,14 @@ end
 
 function adapter.bindHotkey(mods, key, fn, onRelease, shadow)
     assertMods(mods, "bind_hotkey")
+    -- Opt-in (fake.rejectHotkey): refuse a combo the way the real seam does when
+    -- Carbon already holds it in this process -- it RAISES, before binding.
+    if fake.rejectHotkey and fake.rejectHotkey(mods, key, shadow) then
+        -- Same text as the seam (KeyGlyphs.prefix): it reaches Settings as a reason.
+        error("bind_hotkey: could not register '"
+            .. require("platform.triggers").glyph({ type = "hotkey", mods = mods, key = key })
+            .. "'", 0)
+    end
     local h = { mods = mods, key = key, fn = fn, onRelease = onRelease,
                 stopped = false, parked = false }
     -- Model HotkeyCenter.park: when `shadow`, temporarily deactivate every LIVE
@@ -327,8 +338,11 @@ function adapter.chooser(opts)
     function h.select(n)
         -- Mirror the native chooser: selecting fires onSelect then onHide; the
         -- row indexes the VISIBLE list, delivering that filtered row's choice
-        -- (out-of-range n delivers nil, as the panel's finish(nil) does).
+        -- (out-of-range n delivers nil, as the panel's finish(nil) does). An
+        -- in-range info row (valid == false) is a no-op: nothing is delivered
+        -- and the panel stays open.
         local v = visible()
+        if v[n] and v[n].valid == false then return end
         c.visible = false
         if opts.onSelect then opts.onSelect(v[n]) end
         if opts.onHide then opts.onHide() end
@@ -413,8 +427,10 @@ fake.displayPickers = {}  -- see adapter.pickDisplays
 
 -- One-shot multi-select picker (Window Deck's entry). Records the items + min +
 -- palette, and exposes drivers: confirm(indices|nil) keeps those 1-based rows
--- (nil = all, the pre-checked default), refusing below `min` like the real
--- panel's Enter guard; cancel() dismisses (onChoose(nil)); recolor(i, hex)
+-- (nil = EVERY row, i.e. "the user checked them all" -- NOT the default state,
+-- which starts unchecked above the deck's precheck limit), refusing below `min`
+-- like the real panel's Enter guard. A group's Deck button is confirm(<that
+-- group's indices>): the grouping itself lives only in the real panel; cancel() dismisses (onChoose(nil)); recolor(i, hex)
 -- recolors row i as a dot-click would (kept items carry the updated color).
 function adapter.askWindows(opts)
     local d = {
@@ -423,6 +439,7 @@ function adapter.askWindows(opts)
         screenFrame = opts.screen,   -- the display the picker centers on (nil = key screen)
         heroLabel = opts.heroLabel or "",   -- non-empty opts in to the Hero switch
         hero = opts.hero ~= false,   -- the picker's Hero switch initial (default on)
+        confirmVerb = opts.confirmVerb,   -- nil = the Deck wording
         onChoose = opts.onChoose, open = true, stopped = false,
     }
     fake.windowPickers[#fake.windowPickers + 1] = d
@@ -637,6 +654,34 @@ function adapter.askText(opts)
     }
 end
 
+function adapter.chat(opts)
+    local c = {
+        title = opts.title, placeholder = opts.placeholder,
+        turns = {}, busy = false, open = true, stopped = false,
+    }
+    fake.chats[#fake.chats + 1] = c
+    alloc()
+    -- test-side drivers, mirroring the panel: Enter / send with text (blank, or
+    -- while busy, is held back; the window stays), and Escape / the close button,
+    -- which reports onClose BEFORE freeing, as the bridge does, so a stop() from
+    -- inside onClose runs against a still-registered handle.
+    function c.send(text)
+        if c.open and not c.busy and text:match("%S") and opts.onSend then opts.onSend(text) end
+    end
+    function c.close()
+        if not c.open then return end
+        c.open = false
+        if opts.onClose then opts.onClose() end
+        freeOnce(c)
+    end
+    return {
+        setMessages = function(turns, busy)
+            if c.open then c.turns = turns; c.busy = busy == true end
+        end,
+        stop = function() c.open = false; freeOnce(c) end,
+    }
+end
+
 function adapter.progressBar()
     local p = { fraction = 0, stopped = false }
     fake.progressBars[#fake.progressBars + 1] = p
@@ -676,6 +721,30 @@ function adapter.fanWidget(opts)
         reanchor = function(p, s) w.pos, w.screen = p, s end,
         stop     = function() freeOnce(w) end,
     }
+end
+
+-- {spec, onPick, stopped} -- Memory Room's overlay.
+fake.roomPanels = {}
+function adapter.roomPanel(spec, onPick)
+    local p = { spec = spec, onPick = onPick, stopped = false }
+    fake.roomPanels[#fake.roomPanels + 1] = p
+    alloc()
+    return { stop = function() freeOnce(p) end }
+end
+
+-- The most-recent live (non-stopped) Memory Room overlay, nil if none.
+function fake.liveRoomPanel()
+    for i = #fake.roomPanels, 1, -1 do
+        if not fake.roomPanels[i].stopped then return fake.roomPanels[i] end
+    end
+    return nil
+end
+
+-- Click the live Memory Room overlay as the real panel reports it: `pick` is
+-- {id}, {id, action = "move", x, y}, or nil (a click off every window).
+function fake.pickRoom(pick)
+    local p = assert(fake.liveRoomPanel(), "pickRoom: no room is drawn")
+    p.onPick(pick)
 end
 
 -- The most-recent live (non-stopped) Window Fan widget, nil if none.
@@ -820,6 +889,7 @@ function adapter.focusedWindowFrame()
     return {
         x = w.x, y = w.y, w = w.w, h = w.h,
         fullscreen = w.fullscreen == true,
+        transitioning = w.transitioning == true,
         screenIndex = idx,
         screen = fake.screenList[idx],
     }
@@ -881,7 +951,9 @@ end
 
 function adapter.setFocusedWindowFullscreen(on)
     fake.fullscreenSets[#fake.fullscreenSets + 1] = on
-    if fake.focusedWindow then fake.focusedWindow.fullscreen = on end
+    -- fullscreenStuck: an app that ignores the write and stays fullscreen
+    local w = fake.focusedWindow
+    if w and not w.fullscreenStuck then w.fullscreen = on end
     return true
 end
 
@@ -1000,6 +1072,7 @@ end
 
 fake.files  = {}   -- path -> content string
 fake.mkdirs = {}   -- recorded mkdir calls
+fake.lockedFiles = {}   -- path -> true: writes fail, reads work (a CSV open in Excel)
 
 function adapter.dataDir() return "/fake/data" end
 function adapter.homeDir() return "/fake/home" end
@@ -1011,12 +1084,13 @@ end
 
 fake.removedSubdirs = {}   -- recorded removeSubdir calls
 
-function adapter.removeSubdir(base, rel)
+function adapter.removeSubdir(base, rel, headers)
     fake.removedSubdirs[#fake.removedSubdirs + 1] = { base = base, rel = rel }
     local prefix = base .. "/" .. rel
     local removed = false
-    for path in pairs(fake.files) do
-        if path == prefix or path:sub(1, #prefix + 1) == prefix .. "/" then
+    for name, header in pairs(headers or {}) do
+        local path = prefix .. "/" .. name
+        if fake.files[path] and fake.files[path]:match("^([^\n]*)\n") == header then
             fake.files[path] = nil
             removed = true
         end
@@ -1025,8 +1099,13 @@ function adapter.removeSubdir(base, rel)
 end
 
 function adapter.fileRead(path)        return fake.files[path] end
-function adapter.fileWrite(path, text) fake.files[path] = text; return true end
+function adapter.fileWrite(path, text)
+    if fake.lockedFiles[path] then return false end
+    fake.files[path] = text
+    return true
+end
 function adapter.fileAppend(path, line)
+    if fake.lockedFiles[path] then return false end
     fake.files[path] = (fake.files[path] or "") .. line .. "\n"
     return true
 end
@@ -1092,6 +1171,7 @@ fake.typedTexts = {}   -- recorded typeText strings
 fake.openedUrls = {}   -- recorded openURL calls
 fake.runningApps   = {}   -- set: name -> true (preset by tests)
 fake.activatedApps = {}   -- recorded successful activateApp names
+fake.frontedApps = {}     -- recorded frontAppWindows bundle ids, in call order
 
 function adapter.keyStroke(mods, key)
     assertMods(mods, "key_stroke")
@@ -1148,6 +1228,11 @@ function adapter.mediaKey(name)
     fake.mediaKeys[#fake.mediaKeys + 1] = name
 end
 
+function adapter.frontAppWindows(bundleID)
+    fake.frontedApps[#fake.frontedApps + 1] = bundleID
+    return true
+end
+
 function adapter.activateApp(name)
     if fake.runningApps[name] then
         fake.activatedApps[#fake.activatedApps + 1] = name
@@ -1180,8 +1265,12 @@ end
 fake.browserTabs   = {}   -- url strings (the fake browser's open tabs)
 fake.focusedTabs   = {}   -- recorded focused tab urls
 fake.openedNewTabs = {}   -- recorded fallback opens
+-- Make focusBrowserTab / focusSafariTab answer nil, the way the seam does when
+-- the script itself fails (Automation denied): nothing focused, nothing opened.
+fake.browserScriptFails = false
 
 function adapter.focusBrowserTab(pattern, fallbackURL)
+    if fake.browserScriptFails then return nil end
     for _, url in ipairs(fake.browserTabs) do
         if url:find(pattern, 1, true) then
             fake.focusedTabs[#fake.focusedTabs + 1] = url
@@ -1230,6 +1319,7 @@ end
 -- Safari focus-or-open mirrors focusBrowserTab (same recorders) -- the routing
 -- test distinguishes it from openSite by asserting siteOpens stays empty.
 function adapter.focusSafariTab(pattern, fallbackURL)
+    if fake.browserScriptFails then return nil end
     for _, url in ipairs(fake.browserTabs) do
         if url:find(pattern, 1, true) then
             fake.focusedTabs[#fake.focusedTabs + 1] = url
@@ -1411,11 +1501,14 @@ function adapter.downloadFile(url, path, cb)
 end
 
 fake.runs        = {}   -- recorded { path=, args= }
-fake.runResults  = {}   -- path -> { status=, stdout=, stderr= }; missing -> (0, "", "")
+fake.runResults  = {}   -- path -> { status=, stdout=, stderr= }, or fun(args) -> that
+                        -- (one program run with different argv, e.g. per folder);
+                        -- missing -> (0, "", "")
 
 function adapter.run(path, args, cb)
     fake.runs[#fake.runs + 1] = { path = path, args = args or {} }
     local r = fake.runResults[path]
+    if type(r) == "function" then r = r(args or {}) end
     return oneShot(function()
         if r then cb(r.status, r.stdout or "", r.stderr or "") else cb(0, "", "") end
     end)
@@ -1597,6 +1690,13 @@ function fake.openTextPrompt()
     return nil
 end
 
+function fake.openChat()
+    for i = #fake.chats, 1, -1 do
+        if fake.chats[i].open then return fake.chats[i] end
+    end
+    return nil
+end
+
 function fake.liveProgressBar()
     for i = #fake.progressBars, 1, -1 do
         if not fake.progressBars[i].stopped then return fake.progressBars[i] end
@@ -1637,6 +1737,7 @@ function fake.reset()
     fake.screenList    = { { x = 0, y = 0, w = 1440, h = 900, name = "Built-in", index = 1, builtin = true } }
     fake.frontmost     = nil
     fake.frontmostId   = ""
+    fake.rejectHotkey  = nil
     fake.runningApps        = {}
     fake.runningAppInfoList = {}
     fake.installedAppsList  = {}
@@ -1678,6 +1779,7 @@ function fake.reset()
     fake.axPrompts     = 0
     fake.axSettingsOpens = 0
     fake.activatedApps = {}
+    fake.frontedApps   = {}
     fake.launchedApps  = {}
     fake.installedAppsScans = 0
     fake.focusedTabs   = {}
@@ -1686,6 +1788,7 @@ function fake.reset()
     fake.appWindows    = {}
     fake.siteOpens     = {}
     fake.refuseSiteOpen = false
+    fake.browserScriptFails = false
     fake.minimized     = {}
     fake.hidden        = {}
     fake.quit          = {}

@@ -51,8 +51,7 @@ extension Native {
     // will not run (an Xcode flagged version-too-low for this macOS), and asking
     // it to open the bundle is the only way to get its reason. WITHOUT one the
     // caller acts on `ok` alone, and must keep hearing false for such an app --
-    // text_actions would otherwise type a paste + Return into whatever app is
-    // frontmost, and a rule would log a refused launch as fired.
+    // otherwise a rule would log a refused launch as fired.
     func launchOrFocusApp(_ L: OpaquePointer?) -> Int32 {
         guard let bundleId = LuaState.string(L, 1) else {
             lua_pushboolean(L, 0)
@@ -169,16 +168,17 @@ extension Native {
     }
 
     // Run a curated focus-or-open AppleScript ending in `return found`. Returns
-    // the boolean, or nil on a script error (browser missing / Automation
-    // denied) -- callers degrade nil to "not found".
+    // the boolean, or nil on a script error or timeout (browser missing /
+    // Automation denied / too slow). focus_browser_tab and focus_safari_tab hand
+    // nil to Lua as-is; open_site_app treats it as "not found" and launches.
     //
     // Deliberately NOT liveness-gated (`requiring:` unset): these scripts open a
     // site, so launching a cold browser IS the requested behavior.
     //
     // 8s, not longer: this blocks the main thread, and the incident it guards
     // against was 25s -- a 20s beachball would be barely an improvement. 8s
-    // covers a warm browser's tab scan comfortably; a cold browser degrades to
-    // "not found" (the caller's existing nil path) instead of freezing the app.
+    // covers a warm browser's tab scan comfortably; a cold browser comes back
+    // nil (see above) instead of freezing the app.
     //
     // UNVERIFIED EDGE, do not assume otherwise: `with timeout` is confirmed to
     // bound an Apple Event SEND, but it was NOT confirmed to bound the LAUNCH
@@ -229,22 +229,30 @@ extension Native {
         return runFoundScript(script, "Safari")
     }
 
-    // focus_browser_tab(pattern, fallbackURL) -> found. Brings the first
+    // focus_browser_tab(pattern, fallbackURL) -> found | nil. Brings the first
     // Chrome tab whose URL contains `pattern` to front; opens fallbackURL in a
     // new tab when absent (the donor config's locate-a-site flow, parameterized).
+    // nil = the script failed or timed out (Chrome missing, Automation denied,
+    // too slow). The fallback open lives INSIDE that script, so a failed one
+    // opened nothing; a timed-out one may still open late, since `with timeout`
+    // stops the wait, not the browser. Either way a false here would claim
+    // "opened a new tab" that nobody saw happen.
     // First use triggers the macOS Automation permission prompt
     // ("control Google Chrome").
     func focusBrowserTab(_ L: OpaquePointer?) -> Int32 {
         guard let pattern = LuaState.string(L, 1), let fallback = LuaState.string(L, 2) else {
             return luaError(L, "focus_browser_tab: pattern and fallbackURL required")
         }
-        // nil (script error) degrades to "not found" -- the caller logged why.
-        let found = chromeFocusTab(matching: pattern, openFallback: fallback) ?? false
-        lua_pushboolean(L, found ? 1 : 0)
+        pushFound(L, chromeFocusTab(matching: pattern, openFallback: fallback))
         return 1
     }
 
-    // focus_safari_tab(pattern, fallbackURL) -> found. The Safari counterpart of
+    // true / false / nil for a focus-or-open script's Bool? result.
+    private func pushFound(_ L: OpaquePointer?, _ found: Bool?) {
+        if let found { lua_pushboolean(L, found ? 1 : 0) } else { lua_pushnil(L) }
+    }
+
+    // focus_safari_tab(pattern, fallbackURL) -> found | nil. The Safari counterpart of
     // focus_browser_tab, so a Safari-routed Quick Site focuses its open tab
     // instead of always opening a new one. First use triggers the Automation
     // prompt ("control Safari").
@@ -252,8 +260,7 @@ extension Native {
         guard let pattern = LuaState.string(L, 1), let fallback = LuaState.string(L, 2) else {
             return luaError(L, "focus_safari_tab: pattern and fallbackURL required")
         }
-        let found = safariFocusTab(matching: pattern, openFallback: fallback) ?? false
-        lua_pushboolean(L, found ? 1 : 0)
+        pushFound(L, safariFocusTab(matching: pattern, openFallback: fallback))
         return 1
     }
 
@@ -501,6 +508,10 @@ extension Native {
           var wins = app.windows();
           for (var wi = 0; wi < wins.length; wi++) {
             var win = wins[wi];
+            // Require an explicit normal Chrome window before reading even its title.
+            if ("\(app)" === "Google Chrome") {
+              try { if (win.mode() !== "normal") { continue; } } catch (e) { continue; }
+            }
             var winId = 0, visible = true, name = "";
             // Chrome's JXA returns window/tab ids as STRINGS -- normalize to numbers
             // so the JSON carries numeric ids (Lua integers) and focus can compare
@@ -509,11 +520,6 @@ extension Native {
             try { visible = win.visible(); } catch (e) {}
             try { name = win.name() || ""; } catch (e) {}
             if (!name || name.length === 0) { visible = false; }
-            // PRIVACY: never enumerate incognito Chrome tabs (mirrors the guard in
-            // browser_active_url). Safari exposes no per-window private flag, so it
-            // cannot be filtered here -- documented as a best-effort gap.
-            var mode = ""; try { mode = win.mode(); } catch (e) {}
-            if (mode === "incognito") { continue; }
             var tabs = [];
             try { tabs = win.tabs(); } catch (e) {}
             for (var ti = 0; ti < tabs.length; ti++) {
@@ -612,10 +618,9 @@ extension Native {
           try { wins = app.windows(); } catch (e) {}
           for (var wi = 0; wi < wins.length; wi++) {
             var win = wins[wi];
-            // PRIVACY (defense in depth): never resolve into an incognito window --
-            // symmetric with browser_list_tabs, which no longer lists those tabs.
-            var m = ""; try { m = win.mode(); } catch (e) {}
-            if (m === "incognito") { continue; }
+            if (!isSafari) {
+              try { if (win.mode() !== "normal") { continue; } } catch (e) { continue; }
+            }
             var wid = -1;
             // Chrome's JXA returns ids as STRINGS -> Number() so === compares to the
             // numeric wantId / winId (a string would never match a number literal).
@@ -752,8 +757,7 @@ extension Native {
                 var wins = app.windows();
                 if (wins.length === 0) { return ""; }
                 var win = wins[0];
-                var mode = ""; try { mode = win.mode(); } catch (e) {}
-                if (mode === "incognito") { return ""; }
+                try { if (win.mode() !== "normal") { return ""; } } catch (e) { return ""; }
                 var u = ""; try { u = win.activeTab().url() || ""; } catch (e) {}
                 return u;
               }

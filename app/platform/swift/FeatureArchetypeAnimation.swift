@@ -40,6 +40,7 @@ enum FeatureArchetype {
     case pointerFollow              // a window moves and the cursor chases it (pointer follows moved window)
     case passwordReveal             // scrambling characters lock into a strong password, then "copied"
     case chart                      // per-app focus-time bars grow into a usage dashboard (usage stats)
+    case memoryRoom                 // a room picture whose places light up one by one, each holding an app (memory room)
     case wallpaperSwap              // the desktop wallpaper crossfades to a fresh photo (bing daily)
     case textTransform(TextTransformSample) // selected text transforms in place (case change / strip formatting)
     case typeText(TypeTextSample)           // a generated string is typed out as keystrokes (insert date/time)
@@ -88,6 +89,7 @@ enum FeatureArchetype {
         case "pointerFollow":   return .pointerFollow
         case "passwordReveal":  return .passwordReveal
         case "chart":           return .chart
+        case "memoryRoom":      return .memoryRoom
         case "wallpaperSwap":   return .wallpaperSwap
         default:                return .none
         }
@@ -114,6 +116,7 @@ enum FeatureArchetype {
         case .pointerFollow:        return 1.1 * 2     // two spots
         case .passwordReveal:       return 0.32 * 6    // cycle = 6
         case .chart:                return 1.6 * 2     // grow + reset
+        case .memoryRoom:           return MemoryRoomArchetypeScene.loopDuration  // heartbeat x places
         case .wallpaperSwap:        return 1.9 * 2     // two wallpapers
         case .textTransform:        return 1.5 * 2     // before + after
         case .typeText(let s):      return 0.16 * Double(s.full.count + 6)  // heartbeat x (chars + hold)
@@ -137,6 +140,7 @@ enum FeatureArchetype {
         case .pointerFollow:         PointerFollowArchetypeScene(playing: playing)
         case .passwordReveal:        PasswordRevealArchetypeScene(playing: playing)
         case .chart:                 UsageChartArchetypeScene(playing: playing)
+        case .memoryRoom:            MemoryRoomArchetypeScene(playing: playing)
         case .wallpaperSwap:         WallpaperSwapArchetypeScene(playing: playing)
         case .textTransform(let s):  TextTransformArchetypeScene(sample: s, playing: playing)
         case .typeText(let s):       TypeKeystrokesArchetypeScene(playing: playing, full: s.full, caption: s.caption)
@@ -147,40 +151,76 @@ enum FeatureArchetype {
 // MARK: - Per-action preview (the trigger editor)
 
 extension FeatureArchetype {
+    /// What the trigger editor previews for one action: a scene of its own, or
+    /// the feature's gallery loop. A pure lookup, so a test can list every
+    /// action that falls back to the loop without rendering anything
+    /// (testEveryActionPreviewIsDecided holds that list).
+    enum ActionPreview {
+        case pointerCenter(PointerCenterTarget)
+        case windowGrid(cols: Int, rows: Int)
+        case typeKeys
+        case windowSwap
+        case windowSpread(apps: Int)
+        case windowArrange(WindowArrangeSample)
+        case featureLoop
+    }
+
+    static func actionPreview(featureId: String, actionId: String) -> ActionPreview {
+        switch (featureId, actionId) {
+        // "Locate pointer" is the crosshair pulse (the feature archetype), but
+        // each "Center pointer on ..." action is the cursor jumping to its
+        // target's center -- one scene, told which target.
+        case ("locate_pointer", "center"):               return .pointerCenter(.window)
+        case ("locate_pointer", "center_active_screen"): return .pointerCenter(.activeScreen)
+        case ("locate_pointer", "center_screen"):        return .pointerCenter(.mainScreen)
+        case ("locate_pointer", "center_next_screen"):   return .pointerCenter(.nextScreen)
+        // window_grid's 3x3 action IS the feature loop; the other two shapes
+        // would preview a 3x3 grid there. The 6-cell grid is 3x2 on the wide
+        // preview, as on a wide display.
+        case ("window_grid", "grid_2x2"): return .windowGrid(cols: 2, rows: 2)
+        case ("window_grid", "grid_6"):   return .windowGrid(cols: 3, rows: 2)
+        // plain_paste's two actions diverge: "Paste as plain text" is the
+        // strip-format effect (the feature archetype), but "Type clipboard as
+        // keystrokes" types the clipboard out char-by-char -- a typing scene,
+        // nothing to do with stripping styling.
+        case ("plain_paste", "type"): return .typeKeys
+        // "Swap windows between displays" is a two-window exchange, not a single
+        // move -- its own scene (WindowArrangeArchetypeScene animates one window).
+        case ("window_snap", "swap_screens"): return .windowSwap
+        // Many windows to many displays, resized -- neither the one-window
+        // arrange scene nor the two-window swap can show it.
+        case ("window_snap", "spread_app"): return .windowSpread(apps: 1)
+        case ("window_snap", "spread_apps"): return .windowSpread(apps: 2)
+        default:
+            if let sample = windowActionSample(featureId: featureId, actionId: actionId) {
+                return .windowArrange(sample)
+            }
+            return .featureLoop
+        }
+    }
+
     /// Whether the (feature, action) pair is worth a preview frame in the trigger
-    /// editor: an action-specific window move, or any feature with a non-`.none`
-    /// archetype (which falls back to the feature-level loop).
+    /// editor: an action with a scene of its own, or any feature with a
+    /// non-`.none` archetype (which falls back to the feature-level loop).
     static func hasActionPreview(feature: FeatureInfo, actionId: String) -> Bool {
-        if windowActionSample(feature: feature, actionId: actionId) != nil { return true }
-        if case .none = of(feature) { return false }
+        if case .featureLoop = actionPreview(featureId: feature.id, actionId: actionId),
+           case .none = of(feature) { return false }
         return true
     }
 
-    /// A preview specialized to ONE action when it maps to a distinct window move
-    /// (window_snap's direction/maximize/throw actions); otherwise the feature's
-    /// usual gallery loop. Lets the editor show "what THIS shortcut does".
+    /// A preview specialized to ONE action when it has a scene of its own;
+    /// otherwise the feature's usual gallery loop. Lets the editor show "what
+    /// THIS shortcut does".
     @MainActor @ViewBuilder
     static func actionScene(feature: FeatureInfo, actionId: String, playing: Bool) -> some View {
-        if feature.id == "locate_pointer", actionId == "center" {
-            // The Pointer feature's two actions need DIFFERENT previews: "Locate
-            // pointer" is the crosshair pulse (the feature archetype), but
-            // "Center pointer on focused window" is the cursor jumping into a
-            // window's center -- its own scene.
-            PointerCenterArchetypeScene(playing: playing)
-        } else if feature.id == "plain_paste", actionId == "type" {
-            // plain_paste's two actions diverge: "Paste as plain text" is the
-            // strip-format effect (the feature archetype), but "Type clipboard
-            // as keystrokes" types the clipboard out char-by-char -- a typing
-            // scene, nothing to do with stripping styling.
-            TypeKeystrokesArchetypeScene(playing: playing)
-        } else if feature.id == "window_snap", actionId == "swap_screens" {
-            // "Swap windows between displays" is a two-window exchange, not a single
-            // move -- its own scene (WindowArrangeArchetypeScene animates one window).
-            WindowSwapArchetypeScene(playing: playing)
-        } else if let sample = windowActionSample(feature: feature, actionId: actionId) {
-            WindowArrangeArchetypeScene(sample: sample, playing: playing)
-        } else {
-            of(feature).scene(playing: playing)
+        switch actionPreview(featureId: feature.id, actionId: actionId) {
+        case .pointerCenter(let target):  PointerCenterArchetypeScene(target: target, playing: playing)
+        case .windowGrid(let c, let r):   WindowGridArchetypeScene(cols: c, rows: r, playing: playing)
+        case .typeKeys:                   TypeKeystrokesArchetypeScene(playing: playing)
+        case .windowSwap:                 WindowSwapArchetypeScene(playing: playing)
+        case .windowSpread(let apps):     WindowSpreadArchetypeScene(apps: apps, playing: playing)
+        case .windowArrange(let sample):  WindowArrangeArchetypeScene(sample: sample, playing: playing)
+        case .featureLoop:                of(feature).scene(playing: playing)
         }
     }
 
@@ -188,9 +228,9 @@ extension FeatureArchetype {
     /// state (so the still frame already shows where it lands) and, while
     /// playing, pulses to a neutral box and back so the move reads. Returns nil
     /// for anything without a distinct window-rect end state (caller falls back).
-    private static func windowActionSample(feature: FeatureInfo,
+    private static func windowActionSample(featureId: String,
                                            actionId: String) -> WindowArrangeSample? {
-        guard feature.id == "window_snap" else { return nil }
+        guard featureId == "window_snap" else { return nil }
         let neutral = CGRect(x: 0.28, y: 0.28, width: 0.44, height: 0.44)
         func onScreen(_ target: CGRect) -> WindowArrangeSample {
             WindowArrangeSample(moves: [WindowArrangeMove(target), WindowArrangeMove(neutral)],

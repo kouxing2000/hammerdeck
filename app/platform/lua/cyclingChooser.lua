@@ -13,9 +13,20 @@
 -- LEAF UTIL (the layer map's leaf tier): ZERO `require`. The ctx, the chooser
 -- handle, and the feature's own state table are passed in -- the same contract
 -- platform.windows uses. Each feature keeps its own ARM POLICY (WHEN to start
--- release-to-pick -- both switchers arm on open when the trigger modifier is
--- still held, and on every cycle step); this owns the poll-loop body
--- and the timer's lifecycle (stored in `state.altTimer`).
+-- release-to-pick); this owns the poll-loop body and the timer's lifecycle
+-- (stored in `state.altTimer`).
+--
+-- THE MODEL (⌘Tab's): releasing the modifier ALWAYS commits the highlighted row,
+-- however quickly it was released -- a tap flicks to the previous row, a hold
+-- shows the list first. The outcome follows the keys pressed, not a time
+-- threshold; typing is the one thing that keeps the panel open. Both switchers
+-- arm whenever the trigger's modifier was down AT FIRE TIME, sampled before any
+-- slow work (building the panel, listing windows over AX): a tap can finish
+-- during that work, and a later sample would read it as "never held" and leave
+-- the panel waiting for Enter. Known gap: the release is POLLED, so a release
+-- and re-press inside one 0.1s interval reads as one held cycle (two quick flicks
+-- land two rows down, not back where they started); closing it needs
+-- edge-triggered modifier tracking in the seam.
 
 local M = {}
 
@@ -31,26 +42,19 @@ local M = {}
 -- printable keys as search text precisely so the first character can land
 -- WHILE the modifier is still held.) Enter / a click then picks as usual.
 --
--- TAP GRACE: `state.releaseGrace` (set by the caller BEFORE arming; nil = 0)
--- is how many initial poll ticks a release counts as a quick TAP rather than
--- a flick: released inside the grace -> quietly disarm and leave the panel
--- open (filter/browse mode); released after it -> pick. Arm-on-open passes 3
--- (~300ms -- a tap is released well inside, a deliberate see-panel-then-
--- release flick lands well after); an explicit CYCLE step sets it back to 0,
--- because stepping already expressed intent and release must commit at once.
+-- A release on the very first tick commits too. Do not add a tap grace (an
+-- early release meaning "keep the panel open"): it makes one gesture mean two
+-- things, split by a threshold nothing on screen shows.
 ---@param ctx table the scoped feature ctx
 ---@param chooser table a ctx.chooser handle
----@param state table the feature's state holder (uses state.altTimer / state.releaseGrace)
+---@param state table the feature's state holder (uses state.altTimer)
 ---@param mod string|nil the modifier to watch, or nil to skip
 function M.armRelease(ctx, chooser, state, mod)
     if not mod or state.altTimer then return end
-    local ticks = 0
     state.altTimer = ctx.everySeconds(0.1, function()
-        ticks = ticks + 1
         if (chooser.getQuery() or "") ~= "" then M.stop(state); return end
         if not ctx.isModifierHeld(mod) then
             M.stop(state)
-            if ticks <= (state.releaseGrace or 0) then return end   -- tap: stay open
             chooser.select(chooser.getSelectedRow())
         end
     end)

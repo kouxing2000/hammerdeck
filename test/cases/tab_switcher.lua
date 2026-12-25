@@ -1,5 +1,5 @@
 -- test/cases/tab_switcher.lua -- cross-browser tab switcher (MRU-first ordering,
--- favicon resolution, modifier-release auto-jump, pruning, cycling).
+-- favicon resolution, modifier-release auto-jump, session privacy, cycling).
 --
 -- Migrated from run.lua T26 (RUN_LUA_SPLIT_SPEC Phase 2). Hermetic: registers its
 -- own feature and seeds its own MRU file / running apps / browser tabs; freshWorld()
@@ -23,17 +23,8 @@ return {
         registry.register(require("features.tab_switcher"))
 
         local mruPath = "/fake/data/tab_switcher/mru.json"
-        local nowT = fake.now()
-        fake.files[mruPath] = jsonlib.encode({
-            ["Google Chrome"] = {
-                ["https://github.com/x"] = nowT - 60,             -- fresh: sorts first
-                ["https://dead.example/old"] = nowT - 40 * 86400, -- stale: pruned
-            },
-            ["Safari"] = {
-                ["https://apple.com/"] = nowT - 3600,
-                ["favorites://"] = nowT - 60,   -- pre-guard junk: cleaned on load
-            },
-        })
+        local legacy = jsonlib.encode({ ["Google Chrome"] = { ["https://github.com/x"] = fake.now() } })
+        fake.files[mruPath] = legacy
         fake.runningApps["Google Chrome"] = true
         fake.runningApps["Safari"] = true
         fake.chromeFavicons["github.com"] = true   -- Chrome's icon DB knows github
@@ -50,6 +41,12 @@ return {
 
         registry.setEnabled("tab_switcher", true)
 
+        fake.frontmost = "Safari"
+        fake.activeUrls.Safari = "https://apple.com/"
+        fake.fireTimers("every", 3)
+        fake.frontmost = "Google Chrome"
+        fake.activeUrls["Google Chrome"] = "https://github.com/x"
+        fake.fireTimers("every", 3)
         fake.modifiers.alt = true
         fake.pressHotkey("tab", { "ctrl", "alt" })
         local tch = fake.visibleChooser()
@@ -72,35 +69,22 @@ return {
         ok(dlSeen["/tmp/hammerdeck-fake-cache/favicons/github.com.png"] == nil,
             "extracted domains are not re-downloaded")
 
-        -- release the modifier (after the tap grace): the armed auto-jump picks
-        -- the selected row
-        fake.fireTimers("every", 0.1)                  -- held through
-        fake.fireTimers("every", 0.1)                  -- the tap grace
-        fake.fireTimers("every", 0.1)                  -- (3 ticks)
+        -- release the modifier: the armed auto-jump picks the selected row
+        fake.fireTimers("every", 0.1)                  -- held: panel stays up
+        ok(#fake.tabJumps == 0, "while the modifier is held the tab panel stays up")
         fake.modifiers.alt = false
         fake.fireTimers("every", 0.1)
         ok(fake.tabJumps[#fake.tabJumps].app == "Safari" and fake.tabJumps[#fake.tabJumps].winId == 9,
             "releasing the modifier jumps to the selected tab")
-        ok(fake.files[mruPath]:find("apple.com", 1, true) ~= nil
-            and fake.files[mruPath]:find("dead.example", 1, true) == nil
-            and fake.files[mruPath]:find("favorites://", 1, true) == nil,
-            "the landed tab is stamped; 30-day-old and non-web entries were pruned")
-
-        -- the extracted favicon upgrades the row on the next open (show-time icon
-        -- re-resolution -- no relist needed)
-        fake.frontmost = "Google Chrome"
-        fake.activeUrls["Google Chrome"] = "https://news.example/today"
-        fake.fireTimers("every", 3)   -- the MRU poll stamps + marks dirty
-        ok(fake.files[mruPath]:find("news.example", 1, true) ~= nil,
-            "the 3s poll stamps the active browser url")
-        fake.activeUrls["Google Chrome"] = "chrome://extensions/"
-        fake.fireTimers("every", 3)
-        ok(fake.files[mruPath]:find("chrome://", 1, true) == nil,
-            "a non-web url (chrome://, favorites://) is never stamped")
-        fake.activeUrls["Google Chrome"] = "http://localhost:3000/app"
-        fake.fireTimers("every", 3)
-        ok(fake.files[mruPath]:find("localhost:3000", 1, true) ~= nil,
-            "the scheme guard keeps localhost dev tabs rankable (unlike getDomain)")
+        ok(fake.files[mruPath] == legacy, "polls and jumps leave the legacy file untouched")
+        ok(tch.choices[2].image == "icon:com.apple.Safari"
+            and dlSeen["/tmp/hammerdeck-fake-cache/favicons/apple.com.png"] == nil,
+            "Safari uses the app icon without requesting the site icon")
+        for _, batch in ipairs(fake.extractedBatches) do
+            ok(not table.concat(batch.domains, " "):find("apple.com", 1, true),
+                "Safari domains stay out of the shared icon cache")
+        end
+        ok(not table.concat(fake.logs, " "):find("apple.com", 1, true), "no Safari domain in jump logs")
 
         -- The active-url read is ASYNC and out-of-process (the sync form blocked the
         -- main thread ~1s per call), and the poll fires every 3s while a read may live
@@ -119,19 +103,19 @@ return {
 
             fake.deliverAsync()
             fake.deferAsync = false
-            ok(fake.files[mruPath]:find("slowpoll.example", 1, true) ~= nil,
-                "the in-flight read still lands and stamps once delivered")
-            -- ... and the guard released, so polling resumes.
-            fake.activeUrls["Google Chrome"] = "https://after.example/two"
+            fake.activeUrls["Google Chrome"] = "https://docs.example/d"
             fake.fireTimers("every", 3)
-            ok(fake.files[mruPath]:find("after.example", 1, true) ~= nil,
-                "the in-flight flag is cleared on delivery -- the next poll reads again")
+            ok(fake.files[mruPath] == legacy, "delayed Chrome poll does not write history")
         end
         fake.modifiers.alt = true
         fake.pressHotkey("tab", { "ctrl", "alt" })
         tch = fake.visibleChooser()
-        ok(tch.choices[1].text == "[Safari] Apple",
-            "the jumped-to tab now ranks first (stamped at jump time)")
+        ok(tch.choices[1].text == "Docs" and tch.choices[2].text == "[Safari] Apple",
+            "poll resumes after delivery and outranks the previously selected Safari tab")
+        tch.userSelect(2)
+        fake.pressHotkey("tab", { "ctrl", "alt" })
+        tch = fake.visibleChooser()
+        ok(tch.choices[1].text == "[Safari] Apple", "the jumped-to tab ranks first")
         local ghChoice
         for _, c in ipairs(tch.choices) do if c.text == "GitHub" then ghChoice = c end end
         ok(ghChoice and ghChoice.image == "file:/tmp/hammerdeck-fake-cache/favicons/github.com.png",
@@ -151,7 +135,79 @@ return {
         fake.jumpUrlOverride = nil
         fake.modifiers.alt = false
 
+        -- A tap lands on the tab you left. Row 1 (Safari's Apple, the newest
+        -- stamp) is on screen only while Safari is in front; from a non-browser
+        -- app, or from the other browser, row 1 IS the tab you left, so the tap
+        -- lands there and not on the tab before it.
+        for _, front in ipairs({ "Finder", "Google Chrome" }) do
+            fake.frontmost = front
+            fake.modifiers.alt = true
+            fake.pressHotkey("tab", { "ctrl", "alt" })
+            local fch = fake.visibleChooser()
+            ok(fch and fch.choices[1].text == "[Safari] Apple" and fch.selectedRow == 1,
+                "with " .. front .. " in front the tap preselects row 1, the tab you left")
+            fake.modifiers.alt = false
+            fake.fireTimers("every", 0.1)
+            local j = fake.tabJumps[#fake.tabJumps]
+            ok(j.app == "Safari" and j.winId == 9,
+                "with " .. front .. " in front releasing jumps back to the tab you left")
+        end
+
+        -- a fire with NO modifier down (menubar) never arms: the panel waits for
+        -- Enter. cycleMod is still "alt" here -- it comes from the BOUND trigger --
+        -- so only the fire-time held sample tells this apart from a tap.
+        local menuBefore = #fake.tabJumps
+        fake.modifiers.alt = false
+        fake.pressHotkey("tab", { "ctrl", "alt" })
+        fake.fireTimers("every", 0.1)
+        local mch = fake.visibleChooser()
+        ok(mch ~= nil and #fake.tabJumps == menuBefore,
+            "a fire with no modifier down waits for Enter")
+        if mch then mch.userSelect(2) end
+
+        -- a tap that ENDS while the first (cold) tab list is still loading must
+        -- NOT jump when the list finally lands: that can be seconds later (a
+        -- first-use Automation prompt) onto a row nobody saw, so the cold path
+        -- re-checks the modifier and the panel waits for Enter.
         registry.setEnabled("tab_switcher", false)
+        registry.setEnabled("tab_switcher", true)      -- fresh enable: no cached list
+        local jumpsBefore = #fake.tabJumps
+        fake.deferAsync = true
+        fake.modifiers.alt = true
+        fake.pressHotkey("tab", { "ctrl", "alt" })    -- cold open: relist in flight
+        fake.modifiers.alt = false                    -- tap over before tabs arrive
+        while fake.deliverAsync() > 0 do end
+        fake.deferAsync = false
+        fake.fireTimers("every", 0.1)
+        local cch = fake.visibleChooser()
+        ok(cch ~= nil and #fake.tabJumps == jumpsBefore,
+            "a tap released while tabs are still loading waits for Enter, no late jump")
+        ok(cch.choices[1].text == "Docs" and cch.choices[2].text == "GitHub",
+            "re-enable rebuilds in title order, ignoring both old disk and previous session rankings")
+        if cch then cch.userSelect(2) end
+        ok(#fake.tabJumps == jumpsBefore + 1, "Enter then jumps from the cold-loaded panel")
+
+        -- Chrome (GitHub) -> Safari (Apple) -> back to the SAME Chrome tab: the
+        -- return restamps GitHub, so from Finder a tap goes back to GitHub, not
+        -- to the Safari tab visited in between.
+        fake.activeUrls["Google Chrome"] = "https://github.com/x"
+        fake.activeUrls["Safari"] = "https://apple.com/"
+        for _, front in ipairs({ "Google Chrome", "Safari", "Google Chrome" }) do
+            fake.clockOffset = fake.clockOffset + 10
+            fake.frontmost = front
+            fake.fireTimers("every", 3)
+        end
+        fake.frontmost = "Finder"
+        fake.modifiers.alt = true
+        fake.pressHotkey("tab", { "ctrl", "alt" })
+        local rch = fake.visibleChooser()
+        ok(rch and rch.choices[rch.selectedRow].text == "GitHub",
+            "returning to a browser's same tab restamps it, so it outranks the other browser's")
+        fake.modifiers.alt = false
+        fake.fireTimers("every", 0.1)
+
+        registry.setEnabled("tab_switcher", false)
+        ok(fake.files[mruPath] == legacy, "teardown never flushes a browsing history")
         ok(registry.liveHandleCount() == 0 and fake.liveHandles == 0, "clean after tab_switcher test")
     end,
 }

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // Menubar presence: the hammer icon is a QUICK TRIGGER launcher -- every
@@ -12,6 +13,7 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSApplicationDelegate
     private let item: NSStatusItem
     private let store: SettingsStore
     private let openHome: (HomeDestination) -> Void
+    private var hyperStatus: AnyCancellable?
 
     /// A context collapses into a quick-trigger submenu once it has this many
     /// enabled action-features (fewer stay inline). Six window features today;
@@ -25,8 +27,9 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSApplicationDelegate
         self.item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
 
-        item.button?.image = NSImage(systemSymbolName: "hammer.fill",
-                                     accessibilityDescription: AppInfo.displayName)
+        hyperStatus = CapsHyperTap.shared.$isPausedForSecureInput.sink { [weak self] paused in
+            self?.updateHyperIndicator(paused: paused)
+        }
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -43,10 +46,39 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSApplicationDelegate
         _ = Updater.shared.isAvailable
     }
 
+    private func updateHyperIndicator(paused: Bool) {
+        let hammer = NSImage(systemSymbolName: "hammer.fill", accessibilityDescription: AppInfo.displayName)
+        if paused, let hammer {
+            let size = NSSize(width: hammer.size.width + 4, height: hammer.size.height)
+            let badged = NSImage(size: size, flipped: false) { bounds in
+                hammer.draw(in: NSRect(origin: .zero, size: hammer.size))
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: bounds.maxX - 4, y: bounds.maxY - 4,
+                                            width: 4, height: 4)).fill()
+                return true
+            }
+            badged.isTemplate = true
+            badged.accessibilityDescription = AppInfo.displayName
+            item.button?.image = badged
+        } else {
+            item.button?.image = hammer
+        }
+        let help = paused ? CapsHyperTap.secureInputPauseTitle : nil
+        item.button?.toolTip = help
+        item.button?.setAccessibilityHelp(help)
+    }
+
     // Rebuilt every time the menu opens, so it reflects the current catalog.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         store.refresh()
+
+        if CapsHyperTap.shared.isPausedForSecureInput {
+            let pause = NSMenuItem(title: CapsHyperTap.secureInputPauseTitle, action: nil, keyEquivalent: "")
+            pause.image = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: nil)
+            menu.addItem(pause)
+            menu.addItem(.separator())
+        }
 
         // Quick triggers: one item per action of each enabled feature.
         // Single-action features get one row; multi-action features a submenu.
@@ -159,6 +191,12 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSApplicationDelegate
             }
         }
 
+        let report = NSMenuItem(title: Strings.t("menu.report", default: "Report a Problem…"),
+                                action: #selector(reportProblem), keyEquivalent: "")
+        report.target = self
+        report.toolTip = Strings.t("menu.report.tip", default: "Email us or open a GitHub issue with your version, macOS, permissions and enabled features filled in -- the details that make a report reproducible")
+        menu.addItem(report)
+
         // "More": the other Homepage tabs plus rarely-touched utilities, tucked
         // into one submenu so the top level stays short.
         let more = NSMenuItem(title: Strings.t("menu.more", default: "More"), action: nil, keyEquivalent: "")
@@ -194,12 +232,6 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSApplicationDelegate
         logs.target = self
         logs.toolTip = Strings.t("menu.logs.tip", default: "Daily log files (troubleshooting clues live here)")
         moreMenu.addItem(logs)
-
-        let report = NSMenuItem(title: Strings.t("menu.report", default: "Report a Problem…"),
-                                action: #selector(reportProblem), keyEquivalent: "")
-        report.target = self
-        report.toolTip = Strings.t("menu.report.tip", default: "Email us or open a GitHub issue with your version, macOS, permissions and enabled features filled in -- the details that make a report reproducible")
-        moreMenu.addItem(report)
 
         // Only a packaged build can update itself: a dev `swift run` has no
         // SUFeedURL, so Updater has no controller and the item would do nothing.

@@ -93,7 +93,8 @@ function M.moveToScreen(f, s, t, opts)
 end
 
 -- ---------------------------------------------------------------------------
--- Ported grid algorithm (Hammerspoon hs.grid, MIT). Pure rect arithmetic.
+-- Ported grid algorithm (Hammerspoon hs.grid, MIT). Pure rect arithmetic. Its
+-- notice, licenses/Hammerspoon-LICENSE.txt, ships in the app (scripts/package.sh).
 -- ---------------------------------------------------------------------------
 
 --- Convert a GRID CELL to a pixel frame (hs.grid's "place window in cell").
@@ -302,6 +303,109 @@ function M.assignNearest(winCenters, slotCenters)
     if n == 0 then return {} end
     if n <= 7 then return bruteAssign(winCenters, slotCenters, n) end
     return greedyAssign(winCenters, slotCenters, n)
+end
+
+-- Squared distance from point `p` to the nearest point of rect `r` (0 inside).
+local function rectDist2(p, r)
+    local dx = math.max(r.x - p.x, 0, p.x - (r.x + r.w))
+    local dy = math.max(r.y - p.y, 0, p.y - (r.y + r.h))
+    return dx * dx + dy * dy
+end
+
+---@class SpreadMove
+---@field i integer     index into the caller's `wins`
+---@field from integer  the display it is on (index into `screens`)
+---@field to integer    the display it moves to
+
+--- Plan a SPREAD: which of `wins` move to which display so they end up shared
+--- evenly across `screens`, moving as few windows as possible.
+---
+--- Every display's quota is floor(N/S). The N mod S leftover slots go first to
+--- displays already holding MORE than that, fullest first: a slot there saves
+--- exactly one move, a slot anywhere else saves none. Leftovers beyond those
+--- displays FLOAT -- the first overflow windows to reach a display at or under
+--- the floor claim them, at most one per display. Quotas must add up to exactly
+--- N: rounding every quota UP leaves slack, and the nearest-first fill below
+--- then pours all of it onto one display (4 windows on the left of three
+--- displays come out 2/2/0 instead of 2/1/1).
+---
+--- On each display the frontmost `quota` windows stay put; the rest overflow --
+--- the backmost, i.e. the covered ones, so moving them is what shows them. Each
+--- overflow window goes to a display with room, globally shortest pair first
+--- (window centre to display rect), so it lands on the display nearest to where
+--- it was. A window whose centre is on no display is neither counted nor moved.
+--- Pure: the caller rescales each move onto its target (moveToScreen).
+---@param screens table[] display rows { x,y,w,h, full? } (ctx.screen.frames())
+---@param wins {x:number,y:number,w:number,h:number}[] front-to-back (ctx.window.list() order)
+---@return SpreadMove[] moves  empty when nothing needs to move
+function M.spreadPlan(screens, wins)
+    local S = #screens
+    local home, on, n = {}, {}, 0
+    for s = 1, S do on[s] = {} end
+    for i, w in ipairs(wins) do
+        local s = M.screenIndexContaining(screens, w.x + w.w / 2, w.y + w.h / 2)
+        if s then
+            home[i] = s
+            on[s][#on[s] + 1] = i
+            n = n + 1
+        end
+    end
+    if S < 2 or n < 2 then return {} end
+
+    local base = n // S
+    local quota, over = {}, {}
+    for s = 1, S do
+        quota[s] = base
+        if #on[s] > base then over[#over + 1] = s end
+    end
+    table.sort(over, function(a, b)
+        if #on[a] ~= #on[b] then return #on[a] > #on[b] end
+        return a < b
+    end)
+    local extra = n - base * S
+    local given = math.min(extra, #over)
+    for k = 1, given do quota[over[k]] = base + 1 end
+    local floating = extra - given
+
+    local spare, bonus, overflow = {}, {}, {}
+    for s = 1, S do
+        spare[s] = math.max(quota[s] - #on[s], 0)
+        bonus[s] = #on[s] <= base   -- may take one floating slot
+        for k = quota[s] + 1, #on[s] do overflow[#overflow + 1] = on[s][k] end
+    end
+
+    local cand = {}
+    for _, i in ipairs(overflow) do
+        local w = wins[i]
+        local c = { x = w.x + w.w / 2, y = w.y + w.h / 2 }
+        for s = 1, S do
+            if spare[s] > 0 or bonus[s] then
+                cand[#cand + 1] = { i = i, s = s, d = rectDist2(c, screens[s]) }
+            end
+        end
+    end
+    table.sort(cand, function(a, b)
+        if a.d ~= b.d then return a.d < b.d end
+        if a.i ~= b.i then return a.i < b.i end
+        return a.s < b.s
+    end)
+
+    local moves, placed = {}, {}
+    for _, c in ipairs(cand) do
+        if not placed[c.i] then
+            local s, take = c.s, false
+            if spare[s] > 0 then
+                spare[s], take = spare[s] - 1, true
+            elseif bonus[s] and floating > 0 then
+                bonus[s], floating, take = false, floating - 1, true
+            end
+            if take then
+                placed[c.i] = true
+                moves[#moves + 1] = { i = c.i, from = home[c.i], to = s }
+            end
+        end
+    end
+    return moves
 end
 
 --- A centred rect covering `pct` (0..1) of the screen on each axis -- the deck's
@@ -736,7 +840,7 @@ end
 --- nothing is focused.
 ---@param ctx table the curated feature ctx
 ---@param featureName string shown in the Accessibility onboarding message
----@return table|nil frame `{x,y,w,h,fullscreen,screenIndex,screen={x,y,w,h}}`
+---@return table|nil frame `{x,y,w,h,fullscreen,transitioning,screenIndex,screen={x,y,w,h}}`
 function M.focusedOrAlert(ctx, featureName)
     local f = ctx.window.frame()
     if f then return f end
@@ -752,6 +856,85 @@ function M.focusedOrAlert(ctx, featureName)
         ctx.alert(ctx.t("window.noFocused", "No focused window"))
     end
     return nil
+end
+
+--- Match SAVED window descriptors against the currently-open windows -- Window
+--- Deck's "restore last deck" rebuild and Memory Room's remembered spots. Identity
+--- is a wid-first ladder, run in TWO passes so wid always wins over title:
+--   PASS 1 -- by (app + wid): a CGWindowID is unique per live window and stable
+--     for the window's whole life WITHIN a WindowServer session, so this survives
+--     a RETITLE and disambiguates two same-app same-title windows in one session.
+--   PASS 2 -- by (app + title): only for saved members PASS 1 couldn't place
+--     (their app was restarted, reissuing wids). Survives the restart as long as
+--     the window kept its title.
+-- KNOWN LIMITATION (bounded, accepted): a persisted wid is only reliably the
+-- SAME window within one login session. WindowServer reissues low ids after a
+-- logout/reboot, so a saved wid CAN coincidentally equal a different same-app
+-- window's new id and PASS 1 then binds to the wrong window -- always the right
+-- APP, and only cross-reboot. A caller that keeps wids for good gates them before
+-- matching (Memory Room zeroes a saved wid whose live window has another pid);
+-- Window Deck accepts it, since its harm is transient (exit restores frames).
+-- In-session restore (the common case) is exact. A single greedy (wid OR title) pass would let a title match
+-- steal a window a different member's wid should have claimed -- hence the
+-- two-pass split (wid wins globally before title runs). A member with
+-- neither a real wid nor a title is unidentifiable and matches nothing; each
+-- live window is claimed at most once (by table identity), so N same-app windows
+-- never collapse onto one saved member. Returns the matched live windows in
+-- SAVED order (#matched is how many are available NOW; the rest are missing), and
+-- the pairing itself, for a caller that needs to know WHICH saved entry each
+-- live window took.
+---@param saved table[]|nil saved member descriptors ({bundleID, title, wid})
+---@param live table[]|nil current window rows ({bundleID, title, wid})
+---@return table[] matched live windows, in saved order
+---@return table<table, table> pick saved descriptor -> the live window bound to it
+function M.matchSaved(saved, live)
+    saved, live = saved or {}, live or {}
+    local claimed, pick = {}, {}   -- pick[mem] = the live window bound to it
+    -- first unclaimed same-app live window satisfying pred
+    local function take(mem, pred)
+        for _, w in ipairs(live) do
+            if not claimed[w] and (w.bundleID or "") == (mem.bundleID or "")
+                and pred(w) then return w end
+        end
+    end
+    for _, mem in ipairs(saved) do            -- PASS 1: wid (exact)
+        if mem.wid and mem.wid ~= 0 then
+            local w = take(mem, function(w) return w.wid == mem.wid end)
+            if w then claimed[w] = true; pick[mem] = w end
+        end
+    end
+    for _, mem in ipairs(saved) do            -- PASS 2: title (survives a restart)
+        if not pick[mem] and mem.title and mem.title ~= "" then
+            local w = take(mem, function(w) return w.title == mem.title end)
+            if w then claimed[w] = true; pick[mem] = w end
+        end
+    end
+    local matched = {}                         -- emit in SAVED order
+    for _, mem in ipairs(saved) do
+        if pick[mem] then matched[#matched + 1] = pick[mem] end
+    end
+    return matched, pick
+end
+
+-- Whether a window is PRIVATE: a browser's Incognito / Private Browsing /
+-- InPrivate window, or any window of a browser that is private throughout. A
+-- feature that writes windows down (a saved deck, a room) keeps such a window's
+-- title off disk. Known only by the words browsers put in the title (English;
+-- Safari's private windows carry none): a wrong match merely leaves a window
+-- unremembered, a miss writes a private title down, so the words lean wide.
+local PRIVATE_WORDS = { "incognito", "private browsing", "inprivate" }
+local PRIVATE_APPS = { ["org.torproject.torbrowser"] = true }
+
+---@param title string|nil
+---@param bundleID string|nil
+---@return boolean
+function M.isPrivate(title, bundleID)
+    if bundleID and PRIVATE_APPS[bundleID] then return true end
+    local t = type(title) == "string" and title:lower() or ""
+    for _, w in ipairs(PRIVATE_WORDS) do
+        if t:find(w, 1, true) then return true end
+    end
+    return false
 end
 
 return M

@@ -164,18 +164,17 @@ return {
         --    order, so without the re-rank row 2 would still be P and the flick-back
         --    would jump you nowhere.
         registry.setEnabled("tab_switcher", false)
-        local now = fake.now()
-        fake.files["/fake/data/tab_switcher/mru.json"] = require("platform.json").encode({
-            ["Google Chrome"] = {
-                ["https://c/"] = now - 5, ["https://p/"] = now - 10, ["https://q/"] = now - 20,
-            },
-        })
         fake.browserTabsByApp = { ["Google Chrome"] = {
             { title = "C", url = "https://c/", winId = 1, tabIndex = 1, id = 1, visible = true },
             { title = "P", url = "https://p/", winId = 1, tabIndex = 2, id = 2, visible = true },
             { title = "Q", url = "https://q/", winId = 1, tabIndex = 3, id = 3, visible = true },
         }, ["Safari"] = {} }
         registry.setEnabled("tab_switcher", true)
+        fake.frontmost = "Google Chrome"             -- browsing in Chrome: row 1 is on screen
+        for _, url in ipairs({ "https://q/", "https://p/", "https://c/" }) do
+            fake.activeUrls["Google Chrome"] = url
+            fake.fireTimers("every", 3)
+        end
         fake.pressHotkey("tab", { "ctrl", "alt" })   -- open1
         tch = fake.visibleChooser()
         ok(tch.choices[1].text == "C" and tch.choices[2].text == "P",

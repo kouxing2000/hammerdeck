@@ -45,6 +45,11 @@ jobs:
       - name: Business-content guard (hook backstop)
         run: scripts/hooks/pre-commit --all
 
+      # The hooks themselves: a hook that passes everything looks exactly like a
+      # clean repo, so prove each one still blocks what it must (in a throwaway repo).
+      - name: Publication hooks block what they must
+        run: scripts/hooks/test-hooks.sh
+
       # README's feature catalog is GENERATED from each feature.json -- a doc that
       # restates what the code declares drifts by construction, so the code checks
       # the doc. Needs no toolchain, so it runs first: fastest possible red.
@@ -101,7 +106,7 @@ jobs:
           brew install lua-language-server
           scripts/check-lua-types.sh
 
-      # Real-bridge integration tests. The 8 gated UI tests auto-skip here
+      # Real-bridge integration tests. The gated UI tests auto-skip here
       # (HAMMERDECK_UI_TESTS unset), so this is the reliable per-commit gate.
       # Same link flags as the dev and release builds (scripts/lib/sdk-link-flags.sh
       # says why), so CI links the way a shipped binary does.

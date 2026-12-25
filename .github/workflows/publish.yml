@@ -38,7 +38,7 @@ on:
         options: [beta, production]
 
 permissions:
-  contents: read   # read the Release asset; the only write here is the tap push, on its own token
+  contents: read
 
 jobs:
   publish:
@@ -113,6 +113,34 @@ jobs:
             scripts/publish-site.sh "${TAG#v}"
           fi
 
+
+  # Keep the write token out of the publisher and make promotion retryable
+  # without deploying the feed again. An old retry must not roll back Latest.
+  latest:
+    needs: publish
+    if: inputs.stage == 'production'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mark the live production release as Latest
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          FEED="$(awk -F'"' '/^SPARKLE_FEED_URL_RELEASE=/{print $2; exit}' scripts/package.sh)"
+          LIVE="$RUNNER_TEMP/live-appcast.xml"
+          curl -fsS --max-time 30 -H 'Cache-Control: no-cache' -o "$LIVE" "$FEED"
+          PRODUCTION="$(scripts/appcast.py carried --live "$LIVE" | cut -f1)"
+          if [ -z "$PRODUCTION" ] || [ "v$PRODUCTION" != "$TAG" ]; then
+            echo "::error::Live production version '$PRODUCTION' does not match $TAG"
+            exit 1
+          fi
+          gh release edit "$TAG" --prerelease=false --latest
 
   # Homebrew follows PRODUCTION, so only a production publish moves it -- and
   # only after the page and feed, which is the order a user can observe: the

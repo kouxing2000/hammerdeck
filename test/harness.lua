@@ -33,6 +33,41 @@ local i18n     = require("platform.i18n")
 local M = {}
 local passed = 0
 
+-- Modifier tripwire. A config modifier name ("alt", "cmd", ...) handed to an i18n format
+-- as an ARGUMENT puts the stored spelling into text a user reads ("Release alt to
+-- switch"); it must go through hotkeys.modGlyphs. No source text holds the word, so only
+-- the call can show it: every format path is wrapped ONCE here (ctx.t / ctx.plural and
+-- the platform's i18n.format all look these up on the module table at call time), and
+-- run.lua fails the case that tripped it -- whichever feature, present or future.
+local CONFIG_MODS = { alt = true, cmd = true, ctrl = true, shift = true,
+    option = true, command = true, control = true }
+local modLeaks = {}
+--- `keyAt` = which argument is the catalog key; `fixed` = how many precede the varargs.
+local function watchFormat(name, keyAt, fixed)
+    local orig = i18n[name]
+    i18n[name] = function(...)
+        for i = fixed + 1, select("#", ...) do
+            local v = select(i, ...)
+            if type(v) == "string" and CONFIG_MODS[v:lower()] then
+                modLeaks[#modLeaks + 1] = name .. "(" .. tostring((select(keyAt, ...)))
+                    .. ") formatted '" .. v .. "'"
+            end
+        end
+        return orig(...)
+    end
+end
+watchFormat("format", 1, 2)          -- (key, en, ...)
+watchFormat("formatFeature", 2, 3)   -- (id, key, en, ...)
+watchFormat("formatPlural", 1, 4)    -- (key, count, forms, id, ...)
+
+--- The config modifier names formatted into user text since the last call (then cleared).
+---@return string[]
+function M.takeModifierLeaks()
+    local l = modLeaks
+    modLeaks = {}
+    return l
+end
+
 ---The scoped test handle passed to every case's `run(t)` and sourced by the
 ---monolith. Carries the shared requires, the assert, and the pure helpers.
 ---@class Harness
