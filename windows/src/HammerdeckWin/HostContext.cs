@@ -104,10 +104,14 @@ internal sealed class HostContext : ApplicationContext
             return;
         }
         // A mistyped option (they are edited by hand) must not leave a feature off in silence.
-        var failed = _runtime.Features().Where(f => f.Error != null).Select(f => f.Name).ToList();
+        // Another program may have taken a shortcut since the last time.
+        var failed = _runtime.Features().Where(f => f.Error != null).ToList();
         if (failed.Count > 0)
-            _tray.ShowBalloonTip(5000, "Hammerdeck", $"Failed to start: {string.Join(", ", failed)}. See Open logs.", ToolTipIcon.Error);
+            _tray.ShowBalloonTip(5000, "Hammerdeck", string.Join("\n", failed.Select(Failure)), ToolTipIcon.Error);
     }
+
+    internal static string Failure(FeatureRow f) => f.Reason is string reason
+        ? $"{f.Name} is not running. {reason}." : $"{f.Name} failed to start. See Open logs.";
 
     private void Stop()
     {
@@ -140,7 +144,8 @@ internal sealed class HostContext : ApplicationContext
         {
             var item = new ToolStripMenuItem(f.Error == null ? f.Name : f.Name + " (failed, see Open logs)")
             {
-                Checked = f.Enabled, ToolTipText = f.Description,
+                Checked = f.Enabled, ToolTipText = ToolTip(f),
+                ShortcutKeyDisplayString = string.Join("  ", f.Shortcuts.Select(s => s.Keys)),
             };
             item.Click += (_, _) => toggle(f);
             menu.DropDownItems.Add(item);
@@ -148,16 +153,19 @@ internal sealed class HostContext : ApplicationContext
         menu.Enabled = menu.DropDownItems.Count > 0;
     }
 
+    private static string ToolTip(FeatureRow f) => string.Join("\n", new[] { f.Reason is string reason ? reason + "." : null, f.Description }
+        .Concat(f.Shortcuts.Select(s => $"{s.Keys}  {s.What}")).Where(line => line != null));
+
     private void ToggleFeature(FeatureRow feature)
     {
         _runtime?.SetEnabled(feature.Id, !feature.Enabled);
         var now = _runtime?.Features().FirstOrDefault(f => f.Id == feature.Id);
         if (now?.Error != null)
-            _tray.ShowBalloonTip(5000, "Hammerdeck", $"{now.Name} failed to start. See Open logs.", ToolTipIcon.Error);
-        // Something that acts at a fixed time (sleep_schedule) says so when it is switched on,
-        // not first when that time comes.
-        else if (now is { Enabled: true, Times.Count: > 0 })
-            _panels.Notify(now.Name, string.Join("\n", now.Times.Select(t => $"{t.At}  {t.What}")));
+            _tray.ShowBalloonTip(5000, "Hammerdeck", Failure(now), ToolTipIcon.Error);
+        // What it does at a fixed time (sleep_schedule) or on a shortcut is said when it is
+        // switched on: nothing else shows it.
+        else if (now is { Enabled: true } && now.Times.Concat(now.Shortcuts).ToList() is { Count: > 0 } facts)
+            _panels.Notify(now.Name, string.Join("\n", facts.Select(f => $"{f.Item1}  {f.Item2}")));
     }
 
     private void ToggleWidget()

@@ -60,7 +60,7 @@ public class UsageStatsTests
         {
             Assert.Equal(true, _settings.Get("hammerdeck.enabled.usage_stats"));
             Assert.Equal(3, _scheduler.TimerCount);   // flush, context poll, widget refresh
-            Assert.Contains(_log.Lines, l => l.Contains("[hammerdeck-win] started; features=4"));
+            Assert.Contains(_log.Lines, l => l.Contains("[hammerdeck-win] started; features=7"));
             // Everything the boot path and usage_stats reach is implemented here.
             Assert.DoesNotContain(_log.Lines, l => l.Contains("is not implemented by the Windows host"));
         }

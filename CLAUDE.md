@@ -348,7 +348,7 @@ onto `platform.windows`, which the `window_*` features ride.
   `app/` Lua on Windows; `windows/README.md`. Its bridge (`windows/src/HammerdeckWin/
   Bridge/`) is the Windows twin of LuaState.swift + Native*.swift and falls under the
   inviolable rule the same way. It loads only the features listed in
-  `windows/lua/boot.lua` (today: usage_stats). So shared Lua must stay
+  `windows/lua/boot.lua`. So shared Lua must stay
   OS-neutral: no `^/`-only absolute-path checks (a Windows home is `C:/...`), and no
   parsing of a macOS-only window-title format without the Windows form beside it
   (`usage_stats/store.lua` has both fixes). Not built by CI. `dotnet test

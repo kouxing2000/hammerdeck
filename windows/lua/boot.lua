@@ -18,7 +18,10 @@ local registry = require("platform.registry")
 
 require("platform.i18n").configure({ locale = adapter.locale(), log = adapter.log })
 
-local WINDOWS_FEATURES = { "bing_daily", "break_reminder", "sleep_schedule", "usage_stats" }
+local WINDOWS_FEATURES = {
+    "bing_daily", "break_reminder", "insert_datetime", "password_generator", "plain_paste",
+    "sleep_schedule", "usage_stats",
+}
 
 -- Started without being asked for. The rest wait for their switch in the tray menu:
 -- each changes something the user sees, and sleep_schedule puts the PC to sleep.

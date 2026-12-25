@@ -21,6 +21,12 @@ internal sealed class FakePlatform(string home) : IPlatform
     public double IdleSeconds() => Idle;
     public AppInfo? FrontmostApp() => Frontmost;
     public string? FocusedWindowTitle() => Title;
+    public FakeKeyboard Keyboard { get; } = new();
+    public FakeClipboard Clipboard { get; } = new();
+    IKeyboard IPlatform.Keyboard => Keyboard;
+    IClipboard IPlatform.Clipboard => Clipboard;
+    public long Window { get; set; } = 41;
+    public long FocusedWindow() => Window;
     public bool LockScreen() { Calls.Add("lock"); return LockWorks; }
     public void StartScreensaver() => Calls.Add("screensaver");
     public void SystemSleep() => Calls.Add("sleep");
@@ -44,6 +50,49 @@ internal sealed class FakePlatform(string home) : IPlatform
     public void Fire(string systemEvent) => SystemEvent?.Invoke(systemEvent);
     public void EndSession() => SessionEnding?.Invoke();
     public void Dispose() { }
+}
+
+/// <summary>Shortcuts fire when a test hits them; what is sent is written down.</summary>
+internal sealed class FakeKeyboard : IKeyboard
+{
+    public readonly Dictionary<(Modifiers, int), Action> Shortcuts = new();
+    public readonly HashSet<(Modifiers, int)> TakenByOthers = new();
+    public readonly HashSet<int> KeysDown = new();
+    public readonly List<string> Sent = new();
+    public Modifiers ModifiersDown { get; set; }
+    public bool InReach { get; set; } = true;
+
+    public IDisposable Register(Modifiers modifiers, int key, Action pressed)
+    {
+        if (TakenByOthers.Contains((modifiers, key))) throw new InvalidOperationException("another program already uses it");
+        if (!Shortcuts.TryAdd((modifiers, key), pressed)) throw new InvalidOperationException("Hammerdeck already uses it");
+        return new Disposer(() => Shortcuts.Remove((modifiers, key)));
+    }
+
+    public void Hit(Modifiers modifiers, int key) => Shortcuts[(modifiers, key)]();
+    public bool IsOurs(Modifiers modifiers, int key) => Shortcuts.ContainsKey((modifiers, key));
+    public Modifiers Held() => ModifiersDown;
+    public bool IsDown(int key) => KeysDown.Contains(key);
+    public bool CanReach(long window) => InReach;
+    public void Press(Modifiers modifiers, int key) => Sent.Add($"press {KeyNames.Text(modifiers, ((char)key).ToString())}");
+    public void Type(string text) => Sent.Add("type " + text);
+}
+
+internal sealed class FakeClipboard : IClipboard
+{
+    public long Version { get; private set; } = 7;
+    public bool Secret { get; private set; }
+    public string? Text { get; private set; }
+    public bool Busy { get; set; }
+
+    public string? ReadText() => Busy ? throw new InvalidOperationException("another program is using it") : Text;
+
+    public void WriteText(string text, bool secret)
+    {
+        if (Busy) throw new InvalidOperationException("another program is using it");
+        (Text, Secret) = (text, secret);
+        Version++;
+    }
 }
 
 /// <summary>Runs posted work only when drained; timers fire only when told to.</summary>
@@ -135,6 +184,9 @@ internal sealed class FakePanels : IPanelHost
     public readonly List<FakeBanner> Banners = new();
     public readonly List<FakeDialog> Dialogs = new();
 
+    public readonly List<FakeHint> Hints = new();
+    public FakeHint? OpenHint => Hints.SingleOrDefault(h => !h.Closed);
+
     public FakeDialog? OpenDialog => Dialogs.SingleOrDefault(d => !d.Closed);
     public FakeBanner? OpenBanner => Banners.SingleOrDefault(b => !b.Closed);
 
@@ -147,11 +199,23 @@ internal sealed class FakePanels : IPanelHost
         return Banners[^1];
     }
 
+    public IDisposable ShowKeyHint(string title, string text)
+    {
+        Hints.Add(new FakeHint(title, text));
+        return Hints[^1];
+    }
+
     public IDisposable AskChoice(string title, IReadOnlyList<string> infos, IReadOnlyList<ChoiceItem> items, Action<int?> onDone)
     {
         Dialogs.Add(new FakeDialog(title, infos, items, onDone));
         return Dialogs[^1];
     }
+}
+
+internal sealed record FakeHint(string Title, string Text) : IDisposable
+{
+    public bool Closed { get; private set; }
+    public void Dispose() => Closed = true;
 }
 
 internal sealed class FakeBanner : IBanner

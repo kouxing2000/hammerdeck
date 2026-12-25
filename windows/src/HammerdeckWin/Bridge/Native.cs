@@ -47,6 +47,8 @@ public sealed partial class Native : IDisposable
         InstallUsageWidget(b);
         InstallPanels(b);
         InstallSystem(b);
+        InstallInput(b);
+        InstallClipboard(b);
         return b;
     }
 

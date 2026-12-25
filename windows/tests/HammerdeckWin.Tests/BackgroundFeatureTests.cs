@@ -49,7 +49,8 @@ public sealed class BackgroundFeatureTests : IDisposable
         var on = _rt.Features().ToDictionary(f => f.Id, f => f.Enabled);
         Assert.Equal(new Dictionary<string, bool>
         {
-            ["bing_daily"] = false, ["break_reminder"] = false, ["sleep_schedule"] = false, ["usage_stats"] = true,
+            ["bing_daily"] = false, ["break_reminder"] = false, ["insert_datetime"] = false, ["password_generator"] = false,
+            ["plain_paste"] = false, ["sleep_schedule"] = false, ["usage_stats"] = true,
         }, on);
         Assert.DoesNotContain(_settings.Values.Keys, k => k.StartsWith("hammerdeck.enabled.") && !k.EndsWith("usage_stats"));
 

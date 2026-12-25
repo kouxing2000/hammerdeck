@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using HammerdeckWin.Bridge;
 using HammerdeckWin.Platform;
 
@@ -70,15 +71,43 @@ public sealed class HostRuntime : IDisposable
 }
 
 /// <param name="Times">The fixed times it acts at ("00:30", what happens), from its own schedule.</param>
-public sealed record FeatureRow(string Id, string Name, string Description, bool Enabled, string? Error,
-    IReadOnlyList<(string At, string What)> Times)
+/// <param name="Shortcuts">The keys it reacts to ("Ctrl+Alt+Shift+P", what happens).</param>
+public sealed partial record FeatureRow(string Id, string Name, string Description, bool Enabled, string? Error,
+    IReadOnlyList<(string At, string What)> Times, IReadOnlyList<(string Keys, string What)> Shortcuts)
 {
+    /// <summary>What a native said about the failure ("Ctrl+Shift+V cannot be used: ..."), in words
+    /// for the user. Null for any other error, which is one for the log.</summary>
+    public string? Reason => Error is string e && NativeError().Match(e) is { Success: true } m ? m.Groups[1].Value : null;
+
+    [GeneratedRegex(@"native\.bind_\w+: (.+)")]
+    private static partial Regex NativeError();
+
     internal static FeatureRow From(IReadOnlyDictionary<string, object?> d) => new(
-        Str(d, "id"), Str(d, "name"), Str(d, "description"), d.GetValueOrDefault("enabled") is true,
+        Str(d, "id"), Str(d, "name"), KeyNames.ForWindows(Str(d, "description")), d.GetValueOrDefault("enabled") is true,
         d.GetValueOrDefault("error") as string,
-        (d.GetValueOrDefault("schedule") as List<object?> ?? []).OfType<IReadOnlyDictionary<string, object?>>()
-            .Where(e => e.GetValueOrDefault("at") is string)
-            .Select(e => (Str(e, "at"), Str(e, "label"))).ToList());
+        Rows(d, "schedule").Where(e => e.GetValueOrDefault("at") is string)
+            .Select(e => (Str(e, "at"), Str(e, "label"))).ToList(),
+        Rows(d, "actions").Select(a => (Keys: Keys(a.GetValueOrDefault("trigger")), What: Str(a, "label")))
+            .Where(a => a.Keys != null).Select(a => (a.Keys!, a.What)).ToList());
+
+    // A trigger as triggers.lua stores it. Null for one that is not a shortcut (a schedule, an
+    // event), or whose modifiers are misspelled in settings.json; Error tells about that.
+    private static string? Keys(object? trigger)
+    {
+        if (trigger is not IReadOnlyDictionary<string, object?> t || Str(t, "type") is not ("hotkey" or "chord")) return null;
+        try
+        {
+            var first = KeyNames.Text(KeyNames.ParseModifiers(Names(t, "mods")), Str(t, "key"));
+            return string.Join(", ", Names(t, "follows").Select(KeyNames.KeyText).Prepend(first));
+        }
+        catch (ArgumentException) { return null; }
+    }
+
+    private static IEnumerable<string> Names(IReadOnlyDictionary<string, object?> d, string key) =>
+        (d.GetValueOrDefault(key) as List<object?> ?? []).OfType<string>();
+
+    private static IEnumerable<IReadOnlyDictionary<string, object?>> Rows(IReadOnlyDictionary<string, object?> d, string key) =>
+        (d.GetValueOrDefault(key) as List<object?> ?? []).OfType<IReadOnlyDictionary<string, object?>>();
 
     private static string Str(IReadOnlyDictionary<string, object?> d, string key) => d.GetValueOrDefault(key) as string ?? "";
 }
