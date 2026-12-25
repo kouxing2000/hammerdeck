@@ -39,12 +39,14 @@ public sealed partial class Native
                 _panels.Alert($"{shown} is a shortcut of Hammerdeck itself, so Hammerdeck cannot press it. Choose another shortcut.");
                 return null;
             }
-            SendKeys(shown, $"Press {shown} yourself.", modifiers, [() => keyboard.Press(modifiers, key)]);
+            SendKeys(shown, $"Press {shown} yourself.", modifiers, [() => keyboard.Press(modifiers, key)],
+                a[2] as long?, a[3] as long?);
             return null;
         };
         b["type_text"] = a =>
         {
-            SendKeys("typing", "", Modifiers.None, TextParts(a.Str(0)).Select(part => (Action)(() => keyboard.Type(part))));
+            SendKeys("typing", "", Modifiers.None, TextParts(a.Str(0)).Select(part => (Action)(() => keyboard.Type(part))),
+                a[1] as long?, a[2] as long?);
             return null;
         };
 
@@ -112,12 +114,13 @@ public sealed partial class Native
     // window the user has switched to meanwhile. A long text goes in parts, one per poll, and
     // the same is looked at before each.
 
-    private sealed class PendingKeys(string what, string instead, Modifiers modifiers, long window, IEnumerable<Action> parts)
+    private sealed class PendingKeys(string what, string instead, Modifiers modifiers, long window, long? clipboardVersion, IEnumerable<Action> parts)
     {
         public string What => what;
         public string Instead => instead;
         public Modifiers Modifiers => modifiers;
         public long Window => window;
+        public long? ClipboardVersion => clipboardVersion;
         public readonly Queue<Action> Parts = new(parts);
         public bool Started;
         public int Polls;
@@ -137,9 +140,10 @@ public sealed partial class Native
     private readonly Queue<PendingKeys> _pendingKeys = new();
     private long _pendingTimer;
 
-    private void SendKeys(string what, string instead, Modifiers modifiers, IEnumerable<Action> parts)
+    private void SendKeys(string what, string instead, Modifiers modifiers, IEnumerable<Action> parts,
+        long? window = null, long? clipboardVersion = null)
     {
-        _pendingKeys.Enqueue(new PendingKeys(what, instead, modifiers, _platform.FocusedWindow(), parts));
+        _pendingKeys.Enqueue(new PendingKeys(what, instead, modifiers, window ?? _platform.FocusedWindow(), clipboardVersion, parts));
         SendPendingKeys();
         if (_pendingKeys.Count > 0 && _pendingTimer == 0) _pendingTimer = Track(_scheduler.Every(KeyPollSeconds, SendPendingKeys));
     }
@@ -176,6 +180,11 @@ public sealed partial class Native
         if (app == null || next.Window == 0 || _platform.FocusedWindow() != next.Window)
         {
             _log.Log($"keyboard: {next.What} dropped: the window it was for is not in front any more");
+            return true;
+        }
+        if (next.ClipboardVersion is long expected && _platform.Clipboard.Version != expected)
+        {
+            _log.Log($"keyboard: {next.What} dropped: clipboard changed while waiting");
             return true;
         }
         if (_platform.Keyboard.CanReach(next.Window)) return false;

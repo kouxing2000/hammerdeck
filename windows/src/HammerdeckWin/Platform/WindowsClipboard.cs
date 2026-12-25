@@ -19,7 +19,10 @@ internal sealed class WindowsClipboard(IntPtr owner) : IClipboard
     public long Version => Win32.GetClipboardSequenceNumber();
 
     public bool Secret => Win32.IsClipboardFormatAvailable(NotForWatchers) || Win32.IsClipboardFormatAvailable(NotForViewers)
-        || Win32.IsClipboardFormatAvailable(InHistory) && Open(() => Read(InHistory) is { Length: >= 4 } no && BitConverter.ToInt32(no) == 0);
+        || Excluded(InHistory) || Excluded(InCloud);
+
+    private bool Excluded(uint format) => Win32.IsClipboardFormatAvailable(format)
+        && Open(() => Read(format) is { Length: >= 4 } no && BitConverter.ToInt32(no) == 0);
 
     public string? ReadText() => Open(() =>
     {
@@ -30,19 +33,27 @@ internal sealed class WindowsClipboard(IntPtr owner) : IClipboard
         return new string(end < 0 ? text : text[..end]);
     });
 
-    public void WriteText(string text, bool secret) => Open(() =>
+    public long WriteText(string text, bool secret)
     {
-        if (!Win32.EmptyClipboard()) throw new Win32Exception();
-        // The marks first: if one is refused, the secret is not there yet.
-        if (secret)
+        Open(() =>
         {
-            Put(NotForWatchers, new byte[4]);
-            Put(InHistory, new byte[4]);
-            Put(InCloud, new byte[4]);
-        }
-        Put(Win32.CF_UNICODETEXT, MemoryMarshal.AsBytes((text + '\0').AsSpan()).ToArray());
-        return true;
-    });
+            if (!Win32.EmptyClipboard()) throw new Win32Exception();
+            // The marks first: if one is refused, the secret is not there yet.
+            if (secret)
+            {
+                Put(NotForWatchers, new byte[4]);
+                Put(NotForViewers, new byte[4]);
+                Put(InHistory, new byte[4]);
+                Put(InCloud, new byte[4]);
+            }
+            Put(Win32.CF_UNICODETEXT, MemoryMarshal.AsBytes((text + '\0').AsSpan()).ToArray());
+            return true;
+        });
+        // CloseClipboard itself can advance the sequence. Read it first, then check
+        // ownership so a copy by another app cannot be taken for this write.
+        long written = Version;
+        return Win32.GetClipboardOwner() == owner ? written : -1;
+    }
 
     // One program at a time may have it open, and clipboard tools open it after every copy.
     private T Open<T>(Func<T> use)

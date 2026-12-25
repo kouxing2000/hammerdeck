@@ -87,11 +87,11 @@ internal sealed class FakeClipboard : IClipboard
 
     public string? ReadText() => Busy ? throw new InvalidOperationException("another program is using it") : Text;
 
-    public void WriteText(string text, bool secret)
+    public long WriteText(string text, bool secret)
     {
         if (Busy) throw new InvalidOperationException("another program is using it");
         (Text, Secret) = (text, secret);
-        Version++;
+        return ++Version;
     }
 }
 

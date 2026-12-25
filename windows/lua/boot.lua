@@ -33,6 +33,21 @@ local modules = {}
 for i, id in ipairs(WINDOWS_FEATURES) do modules[i] = "features." .. id end
 registry.loadCatalog(modules)
 
+-- The hand-edited settings file has no slider enforcing the declared password length.
+for _, feature in ipairs(registry.all()) do
+    if feature.id == "password_generator" then
+        for _, option in ipairs(feature.options) do
+            if option.key == "length" then
+                feature.start = function(ctx)
+                    local n = ctx.opt("length")
+                    assert(type(n) == "number" and math.tointeger(n) and n >= option.min and n <= option.max,
+                        "Password length must be a whole number from 8 to 128.")
+                end
+            end
+        end
+    end
+end
+
 -- An explicit stored choice always wins.
 for _, id in ipairs(ON_FROM_THE_START) do
     if adapter.getSetting("hammerdeck.enabled." .. id, nil) == nil then

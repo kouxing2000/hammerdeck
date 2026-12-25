@@ -138,7 +138,7 @@ function adapter.pasteboardRead()
 end
 
 function adapter.pasteboardWrite(text)
-    native.pasteboard_write(text)
+    return native.pasteboard_write(text)
 end
 
 -- Write `text` MARKED AS A SECRET: clipboard managers that honor the
@@ -147,7 +147,7 @@ end
 -- goes through here, never pasteboardWrite.
 ---@param text string
 function adapter.pasteboardWriteConcealed(text)
-    native.pasteboard_write_concealed(text)
+    return native.pasteboard_write_concealed(text)
 end
 
 -- { change = <changeCount>, concealed = bool } -- change detection without
@@ -1062,12 +1062,13 @@ end
 -- Input synthesis (delivered to the frontmost app; needs Accessibility).
 -- keyStroke: one modified press, e.g. ({"cmd"}, "c"). typeText: type a
 -- unicode string as keystrokes.
-function adapter.keyStroke(mods, key)
-    native.key_stroke(mods or {}, key)
+function adapter.keyStroke(mods, key, target)
+    -- Hosts that queue the key until modifiers are up need the original paste destination.
+    native.key_stroke(mods or {}, key, target and target.wid, target and target.change)
 end
 
-function adapter.typeText(text)
-    native.type_text(text)
+function adapter.typeText(text, target)
+    native.type_text(text, target and target.wid, target and target.change)
 end
 
 -- Open a URL in the default handler (browser etc.).

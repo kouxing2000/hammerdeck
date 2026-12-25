@@ -36,7 +36,7 @@ public class RealInputTests
         var thread = new Thread(() =>
         {
             var before = GetProcessWindowStation();
-            var station = CreateWindowStation(null, 0, 0x37F /* all access */, IntPtr.Zero);
+            var station = CreateWindowStation($"HammerdeckTest-{Guid.NewGuid():N}", 0, 0x37F /* all access */, IntPtr.Zero);
             try
             {
                 Assert.True(station != IntPtr.Zero && SetProcessWindowStation(station), "no window station of our own");
@@ -63,8 +63,8 @@ public class RealInputTests
         foreach (var text in new[] { "é 😀\r\n\tb", "", new string('x', 100_000) })
         {
             long before = clipboard.Version;
-            clipboard.WriteText(text, secret: false);
-            long written = clipboard.Version;
+            long written = clipboard.WriteText(text, secret: false);
+            Assert.Equal(written, clipboard.Version);
             Assert.NotEqual(before, written);
             Assert.Equal(text, clipboard.ReadText());
             Assert.False(clipboard.Secret);
@@ -75,13 +75,42 @@ public class RealInputTests
     [Fact]
     public void A_secret_is_marked_for_the_history_the_cloud_and_other_tools() => OnOwnClipboard(clipboard =>
     {
-        clipboard.WriteText("pw", secret: true);
+        long written = clipboard.WriteText("pw", secret: true);
+        Assert.Equal(written, clipboard.Version);
         Assert.True(clipboard.Secret);
         Assert.Equal("pw", clipboard.ReadText());
-        foreach (var mark in new[] { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
+        foreach (var mark in new[] { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory",
+            "CanUploadToCloudClipboard", "Clipboard Viewer Ignore" })
             Assert.True(Win32.IsClipboardFormatAvailable(Win32.RegisterClipboardFormat(mark)), mark);
         clipboard.WriteText("text", secret: false);
         Assert.False(clipboard.Secret);
+    });
+
+    [Fact]
+    public void Text_excluded_from_cloud_upload_is_a_secret() => OnOwnClipboard(clipboard =>
+    {
+        clipboard.WriteText("text", secret: false);
+        Assert.False(clipboard.Secret);
+        Assert.True(Win32.OpenClipboard(Win32.GetClipboardOwner()));
+        try
+        {
+            var data = Win32.GlobalAlloc(Win32.GMEM_MOVEABLE, sizeof(int));
+            Assert.NotEqual(IntPtr.Zero, data);
+            try
+            {
+                var bytes = Win32.GlobalLock(data);
+                Assert.NotEqual(IntPtr.Zero, bytes);
+                Marshal.WriteInt32(bytes, 0);
+                Win32.GlobalUnlock(data);
+                var cloud = Win32.RegisterClipboardFormat("CanUploadToCloudClipboard");
+                Assert.NotEqual(IntPtr.Zero, Win32.SetClipboardData(cloud, data));
+                data = IntPtr.Zero;   // Windows owns the memory now
+            }
+            finally { if (data != IntPtr.Zero) Win32.GlobalFree(data); }
+        }
+        finally { Win32.CloseClipboard(); }
+
+        Assert.True(clipboard.Secret);
     });
 
     // As Excel has it: the text is made when somebody asks for it, here by a program that is busy.

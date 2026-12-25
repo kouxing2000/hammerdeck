@@ -77,7 +77,8 @@ public interface IClipboard
     bool Secret { get; }
     string? ReadText();
     /// <param name="secret">Keep it out of the clipboard history and the cloud clipboard.</param>
-    void WriteText(string text, bool secret);
+    /// <returns>The generation of this write, or -1 if another app has already taken over.</returns>
+    long WriteText(string text, bool secret);
 }
 
 public interface IScheduler

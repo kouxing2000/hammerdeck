@@ -44,6 +44,13 @@ internal sealed class Chords(IKeyboard keyboard, IScheduler scheduler, IPanelHos
             catch (InvalidOperationException e) { throw new InvalidOperationException(Native.ShortcutRefused(modifiers, key, e.Message)); }
             _prefixes[(modifiers, first)] = prefix;
         }
+        foreach (var existing in prefix.Chords)
+        {
+            int common = Math.Min(existing.Keys.Count, chord.Keys.Count);
+            if (existing.Keys.Take(common).SequenceEqual(chord.Keys.Take(common)))
+                throw new InvalidOperationException(Native.ShortcutRefused(modifiers, key,
+                    "because of a duplicate or overlapping shortcut sequence, so choose a different one"));
+        }
         prefix.Chords.Add(chord);
         return new Disposer(() =>
         {

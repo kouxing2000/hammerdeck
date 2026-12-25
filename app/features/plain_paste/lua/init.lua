@@ -24,8 +24,11 @@ local PASTE_SETTLE_SECONDS = 0.5   -- donor's pause before the synthesized cmd+v
 
 ---@param ctx Ctx
 local function cleaned(ctx)
+    -- A delayed clipboard owner may answer after the user has switched windows.
+    local wid = ctx.window.focusedWid()
+    local app = ctx.frontmostAppInfo().bundleId
     local text, info = ctx.pasteboardSnapshot(nil, true)
-    if not info then return nil end
+    if not info or app ~= ctx.frontmostAppInfo().bundleId or wid ~= ctx.window.focusedWid() then return nil end
     if not text or text == "" then
         ctx.alert(ctx.t("alert.empty", "Clipboard is empty"))
         return nil
@@ -34,7 +37,7 @@ local function cleaned(ctx)
     if ctx.opt("mode") == "newlinesToCommas" then
         out = out:gsub("\r", ""):gsub("\n", ",")
     end
-    return out, info.concealed
+    return out, info.concealed, { wid = wid, app = app, change = info.change }
 end
 
 return {
@@ -57,10 +60,18 @@ return {
           mnemonic = "⇧⌘V — the system's paste-and-match-style key",
           ---@param ctx Ctx
           run = function(ctx)
-              local text, concealed = cleaned(ctx)
+              local text, concealed, target = cleaned(ctx)
               if not text then return end
-              if concealed then ctx.pasteboardWriteConcealed(text)
-              else ctx.pasteboardWrite(text) end
+              local write = concealed and ctx.pasteboardWriteConcealed or ctx.pasteboardWrite
+              local written = write(text)
+              -- Windows returns the generation while it still owns the clipboard.
+              -- Sample immediately on hosts that do not return one.
+              if written == nil then
+                  local info = ctx.pasteboardInfo()
+                  if not info then return end
+                  written = info.change
+              end
+              target.change = written
               -- Without the Accessibility grant macOS silently drops the
               -- synthesized cmd+v; the clipboard IS cleaned, so say so
               -- instead of appearing dead (and fire the system prompt).
@@ -73,9 +84,8 @@ return {
               -- The settle wait is load-bearing: the user is still holding
               -- cmd+shift from the trigger; synthesizing cmd+v immediately
               -- would merge into cmd+shift+v and re-trigger this action.
-              local target = ctx.pasteTarget()
               ctx.afterSeconds(PASTE_SETTLE_SECONDS, function()
-                  if ctx.canPaste(target) then ctx.keyStroke({ "cmd" }, "v") end
+                  ctx.keyStroke({ "cmd" }, "v", target)
               end)
           end },
         { id = "type", label = "Type clipboard as keystrokes", icon = "keyboard",
@@ -85,7 +95,7 @@ return {
           mnemonic = "Y = keYstrokes",
           ---@param ctx Ctx
           run = function(ctx)
-              local text = cleaned(ctx)
+              local text, _, target = cleaned(ctx)
               if not text then return end
               if not ctx.axTrusted() then
                   ctx.axPrompt()
@@ -93,7 +103,7 @@ return {
                       "Typing needs the Accessibility permission -- grant %s in System Settings, then try again", ctx.appName))
                   return
               end
-              ctx.typeText(text)
+              ctx.typeText(text, target)
           end },
     },
 }

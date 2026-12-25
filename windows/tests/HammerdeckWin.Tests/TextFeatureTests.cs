@@ -87,6 +87,21 @@ public sealed class TextFeatureTests : IDisposable
         _log.Lines.Clear();   // this one did fail
     }
 
+    [Theory]
+    [InlineData(1L)]
+    [InlineData(129L)]
+    [InlineData(20.5)]
+    public void An_invalid_password_length_prevents_the_feature_from_starting(object length)
+    {
+        const string feature = "password_generator";
+        Option(feature, "length", length);
+        _rt.SetEnabled(feature, true);
+
+        Assert.NotNull(Row(feature).Error);
+        Assert.Empty(Keyboard.Shortcuts);
+        _log.Lines.Clear();   // this one did fail
+    }
+
     // --- insert_datetime --------------------------------------------------------------
 
     [Theory]
@@ -189,6 +204,30 @@ public sealed class TextFeatureTests : IDisposable
         if (changed == "window") _platform.Window = 42;
         else Clipboard.WriteText("other", secret: false);
         _scheduler.FireAfter(Settle);
+        Assert.Empty(Keyboard.Sent);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_clipboard_change_while_waiting_for_modifiers_cancels_input(bool type)
+    {
+        Clipboard.WriteText("  text  ", secret: false);
+        _rt.SetEnabled("plain_paste", true);
+        Keyboard.ModifiersDown = CtrlShift;
+        if (type) Keyboard.Hit(Hyper, 'Y');
+        else
+        {
+            Keyboard.Hit(CtrlShift, 'V');
+            _scheduler.FireAfter(Settle);
+            Assert.Equal("text", Clipboard.Text);
+        }
+        Assert.Empty(Keyboard.Sent);
+
+        Clipboard.WriteText("replacement", secret: true);
+        Keyboard.ModifiersDown = Modifiers.None;
+        _scheduler.FireEvery(Poll);
+
         Assert.Empty(Keyboard.Sent);
     }
 
@@ -303,6 +342,40 @@ public sealed class TextFeatureTests : IDisposable
         Trigger("insert_datetime.main", "chord|cmd,shift|a|d,t");
         _rt.SetEnabled("password_generator", true);
         _rt.SetEnabled("insert_datetime", true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_conflicting_chord_leaves_the_first_binding_usable(bool shortFirst)
+    {
+        const string shortChord = "password_generator";
+        const string longChord = "insert_datetime";
+        Trigger(shortChord + ".main", "chord|cmd,shift|a|d");
+        Trigger(longChord + ".main", "chord|cmd,shift|a|d,t");
+        var first = shortFirst ? shortChord : longChord;
+        var second = shortFirst ? longChord : shortChord;
+        _rt.SetEnabled(first, true);
+        _rt.SetEnabled(second, true);
+
+        Assert.Null(Row(first).Error);
+        Assert.NotNull(Row(second).Error);
+        _log.Lines.Clear();   // the second binding did fail
+
+        Keyboard.Hit(CtrlShift, 'A');
+        Keyboard.Hit(Modifiers.None, 'D');
+        if (shortFirst)
+        {
+            Assert.Equal(20, Clipboard.Text!.Length);
+            Assert.Empty(Keyboard.Sent);
+        }
+        else
+        {
+            Assert.Empty(Keyboard.Sent);
+            Keyboard.Hit(Modifiers.None, 'T');
+            Assert.Equal(["type 12/16/2026 03:04:05 PM"], Keyboard.Sent);
+            Assert.Null(Clipboard.Text);
+        }
     }
 
     [Theory]

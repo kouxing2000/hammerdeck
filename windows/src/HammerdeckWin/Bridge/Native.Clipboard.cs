@@ -7,8 +7,8 @@ public sealed partial class Native
     {
         var clipboard = _platform.Clipboard;
         b["pasteboard_read"] = _ => UseClipboard(clipboard.ReadText);
-        b["pasteboard_write"] = a => UseClipboard<object?>(() => { clipboard.WriteText(a.Str(0), secret: false); return null; });
-        b["pasteboard_write_concealed"] = a => UseClipboard<object?>(() => { clipboard.WriteText(a.Str(0), secret: true); return null; });
+        b["pasteboard_write"] = a => UseClipboard(() => clipboard.WriteText(a.Str(0), secret: false));
+        b["pasteboard_write_concealed"] = a => UseClipboard(() => clipboard.WriteText(a.Str(0), secret: true));
         // nil when it changed while we looked: the two answers could be about different contents.
         b["pasteboard_info"] = _ => UseClipboard<object?>(() =>
         {
