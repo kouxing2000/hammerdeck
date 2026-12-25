@@ -33,9 +33,9 @@ public class UsageStatsTests
     {
         var rt = new HostRuntime(_platform, _scheduler, _settings, _log, _widgets, _panels, _http);
         rt.Lua.Eval("""
-            local real = os.time
+            local real, start = os.time, os.time()
             __clock = 0
-            os.time = function(t) if t then return real(t) end return real() + __clock end
+            os.time = function(t) if t then return real(t) end return start + __clock end
             """);
         Assert.True(rt.Boot(Repo.BootFile, Repo.AppDir), Logged());
         _scheduler.Drain();
