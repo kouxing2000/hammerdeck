@@ -13,11 +13,12 @@ public sealed class HostRuntime : IDisposable
     private int? _registry;
     private bool _stopped;
 
-    public HostRuntime(IPlatform platform, IScheduler scheduler, ISettings settings, IHostLog log, IWidgetHost widgets)
+    public HostRuntime(IPlatform platform, IScheduler scheduler, ISettings settings, IHostLog log,
+        IWidgetHost widgets, IPanelHost panels, IHttp http)
     {
         _log = log;
         Lua = new LuaHost(log);
-        Native = new Native(platform, scheduler, settings, log, widgets);
+        Native = new Native(platform, scheduler, settings, log, widgets, panels, http);
         Lua.InstallNative(Native.Bindings());
     }
 
@@ -38,6 +39,19 @@ public sealed class HostRuntime : IDisposable
         if (_registry is int r) Lua.CallField(r, "optionChanged", featureId, key);
     }
 
+    /// <summary>The loaded features, as registry.describe() names them in the user's language.</summary>
+    public IReadOnlyList<FeatureRow> Features()
+    {
+        if (_registry is not int r || Lua.CallField(r, "describe") is not List<object?> rows) return [];
+        return rows.OfType<IReadOnlyDictionary<string, object?>>().Select(FeatureRow.From).ToList();
+    }
+
+    /// <summary>Switch a feature on or off, for good (registry.setEnabled).</summary>
+    public void SetEnabled(string featureId, bool on)
+    {
+        if (_registry is int r) Lua.CallField(r, "setEnabled", featureId, on);
+    }
+
     /// <summary>Stop every feature: usage_stats records the open session and flushes.
     /// Safe to call more than once.</summary>
     public void StopAll()
@@ -53,6 +67,20 @@ public sealed class HostRuntime : IDisposable
         Native.Dispose();
         Lua.Dispose();
     }
+}
+
+/// <param name="Times">The fixed times it acts at ("00:30", what happens), from its own schedule.</param>
+public sealed record FeatureRow(string Id, string Name, string Description, bool Enabled, string? Error,
+    IReadOnlyList<(string At, string What)> Times)
+{
+    internal static FeatureRow From(IReadOnlyDictionary<string, object?> d) => new(
+        Str(d, "id"), Str(d, "name"), Str(d, "description"), d.GetValueOrDefault("enabled") is true,
+        d.GetValueOrDefault("error") as string,
+        (d.GetValueOrDefault("schedule") as List<object?> ?? []).OfType<IReadOnlyDictionary<string, object?>>()
+            .Where(e => e.GetValueOrDefault("at") is string)
+            .Select(e => (Str(e, "at"), Str(e, "label"))).ToList());
+
+    private static string Str(IReadOnlyDictionary<string, object?> d, string key) => d.GetValueOrDefault(key) as string ?? "";
 }
 
 internal static class AppLocator

@@ -5,7 +5,7 @@ namespace HammerdeckWin.Bridge;
 
 /// <summary>
 /// The Windows `native` table: the counterpart of Native.swift, sliced by domain
-/// (Native.Apps.cs, Native.UsageWidget.cs) the way Native+*.swift is. Names and
+/// (Native.Apps.cs, Native.Panels.cs, ...) the way Native+*.swift is. Names and
 /// argument shapes follow what app/platform/lua/adapter.lua calls. Only the
 /// bindings Windows-supported features reach exist here; anything else reads as
 /// nil and is logged once by the wrapper in LuaHost.
@@ -21,17 +21,22 @@ public sealed partial class Native : IDisposable
     private readonly ISettings _settings;
     private readonly IHostLog _log;
     private readonly IWidgetHost _widgets;
+    private readonly IPanelHost _panels;
+    private readonly IHttp _http;
     private readonly Dictionary<long, IDisposable> _resources = new();
     private readonly HashSet<string> _loggedOnce = new();
     private long _nextId;
 
-    public Native(IPlatform platform, IScheduler scheduler, ISettings settings, IHostLog log, IWidgetHost widgets)
+    public Native(IPlatform platform, IScheduler scheduler, ISettings settings, IHostLog log,
+        IWidgetHost widgets, IPanelHost panels, IHttp http)
     {
         _platform = platform;
         _scheduler = scheduler;
         _settings = settings;
         _log = log;
         _widgets = widgets;
+        _panels = panels;
+        _http = http;
     }
 
     public IReadOnlyDictionary<string, NativeImpl> Bindings()
@@ -40,6 +45,8 @@ public sealed partial class Native : IDisposable
         InstallCore(b);
         InstallApps(b);
         InstallUsageWidget(b);
+        InstallPanels(b);
+        InstallSystem(b);
         return b;
     }
 

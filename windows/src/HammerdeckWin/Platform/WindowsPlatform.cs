@@ -16,8 +16,12 @@ internal sealed class WindowsPlatform : IPlatform
     public event Action<string>? SystemEvent;
     public event Action? SessionEnding;
 
-    public WindowsPlatform(IScheduler scheduler)
+    private readonly Action<string> _log;
+    private string? _cacheDir;
+
+    public WindowsPlatform(IScheduler scheduler, Action<string> log)
     {
+        _log = log;
         HomeDir = Slashes(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         DataDir = Slashes(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Hammerdeck"));
         Directory.CreateDirectory(DataDir);
@@ -59,6 +63,34 @@ internal sealed class WindowsPlatform : IPlatform
         Win32.GetWindowText(hwnd, sb, sb.Capacity);
         return sb.ToString();
     }
+
+    // Under LocalAppData: it does not roam, and nothing in it matters. macOS empties
+    // its cache folder by itself; here the old files go when the app starts.
+    public string CacheDir
+    {
+        get
+        {
+            if (_cacheDir != null) return _cacheDir;
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Hammerdeck", "cache");
+            Directory.CreateDirectory(dir);
+            RemoveOldFiles(dir, days: 30);
+            return _cacheDir = Slashes(dir);
+        }
+    }
+
+    internal static void RemoveOldFiles(string dir, int days)
+    {
+        foreach (var file in Directory.GetFiles(dir))
+        {
+            try { if (File.GetLastWriteTime(file) < DateTime.Now.AddDays(-days)) File.Delete(file); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    public bool LockScreen() => Power.Lock(_log);
+    public void StartScreensaver() => Power.StartScreensaver(_events.Handle, _log);
+    public void SystemSleep() => Power.Sleep(_log);
+    public bool SetWallpaper(string path, bool primaryOnly) => Wallpaper.Set(path, primaryOnly, _log);
 
     public void Dispose()
     {

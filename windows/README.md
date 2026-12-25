@@ -25,8 +25,9 @@ windows/src/HammerdeckWin/bin/Debug/net10.0-windows/Hammerdeck.exe
 ```
 
 The exe finds `app/` by walking up from its own folder, so run it from a checkout,
-or pass `--app <dir>` / set `HAMMERDECK_APP_DIR`. It lives in the tray: show/hide
-the widget, open the usage folder or the logs, Start at login, Reload, Quit.
+or pass `--app <dir>` / set `HAMMERDECK_APP_DIR`. It lives in the tray: switch features
+on and off, show/hide the widget, open the usage folder or the logs, Start at login,
+Reload, Quit.
 
 **Start at login** writes a per-user `Run` registry entry for the exe you are
 running; `Hammerdeck.exe --start-at-login on|off` does the same without the tray.
@@ -47,6 +48,27 @@ windows/tools/LuaRun/bin/Debug/net10.0/LuaRun.exe test/run.lua usage_stats
 ```
 
 Run it from the repo root.
+
+## Features
+
+| Feature | At first start | Options (`hammerdeck.opt.<id>.<key>`) |
+|---|---|---|
+| `usage_stats` | on | `dir`, `showWidget`, ... |
+| `break_reminder` | off | `workMin` (25), `idleThresholdMin` (5), `dialogIdleDismissMin` (2) |
+| `sleep_schedule` | off | `sleepAt` ("00:30"), `snoozeMin` (15), `hardCapAt` ("01:00"), `weekendShiftMin` (60), `warn1Min` (10), `warn2Min` (5) |
+| `bing_daily` | off | `applyTo` ("all" or "primary") |
+
+Switch them under **Features** in the tray menu. Options go into
+`%APPDATA%\Hammerdeck\settings.json`; click Reload afterwards:
+
+```json
+{ "hammerdeck.opt.sleep_schedule.sleepAt": "23:45" }
+```
+
+`sleep_schedule` puts the PC to sleep every night at `sleepAt`, an hour later on Friday
+and Saturday nights. `bing_daily` replaces the desktop picture, and Windows then switches
+Windows Spotlight off as the background. Switching `bing_daily` off brings neither back:
+choose them again in Settings > Personalization > Background.
 
 ## Layout
 
@@ -72,6 +94,13 @@ in fakes there and drive the real `usage_stats` Lua through the real bridge
 | `on_system_event` `screenLock`/`screenUnlock` | `WTSRegisterSessionNotification` |
 | `on_system_event` `sleep`/`wake` | display off/on (`GUID_CONSOLE_DISPLAY_STATE`) and suspend/resume, folded into one edge each. `wake` waits for a user: not on an unattended resume, not before the unlock (`Platform/PresenceTracker.cs`) |
 | `focused_window_title` | `GetWindowText(GetForegroundWindow())` |
+| `notify`, `alert`, `banner_*`, `ask_choice` | own always-on-top windows (`Ui/Overlays.cs`) that never take the keyboard when they appear |
+| `lock_screen`, `system_sleep` | `LockWorkStation`, `SetSuspendState` |
+| `start_screensaver` | the chosen screensaver, or the blank one when none is chosen |
+| `set_wallpaper` | `IDesktopWallpaper` |
+| `http_get`, `download_file` | `HttpClient` (`Platform/WebHttp.cs`) |
+| `cache_dir` | `%LOCALAPPDATA%\Hammerdeck\cache`; files over 30 days old go at the next start |
+| `ax_trusted` | always true: Windows has no such permission |
 | shutdown | `WM_ENDSESSION` -> `registry.stopAll()`, so the open session and pending time are written |
 
 App names follow macOS where a feature keys on them: `chrome.exe` is "Google
@@ -98,9 +127,11 @@ Every other app uses its exe's FileDescription. See `Platform/AppIdentity.cs`.
   carry no domain even with the option on. The feature promises incognito is never
   recorded, so a real implementation (UI Automation or an extension) needs a
   reliable private-window check first.
-- **Settings UI.** None yet: a supported feature starts enabled, and options are
+- **Settings UI.** None yet: the tray switches features on and off, and options are
   edited in `settings.json` (then Reload). A file that cannot be parsed is not used; it
   is kept as `settings.json.bad`.
+- **Sleep without S3.** `system_sleep` is tested on a PC with S3 sleep only, not on one
+  with Modern Standby. If Windows refuses, the log says so and the PC stays on.
 - **VS Code profiles.** With a named profile the default title is `file - Project -
   Profile - Visual Studio Code`, and the title alone cannot tell the two apart, so the
   profile name is recorded as the project. To leave it out, set this in VS Code:

@@ -42,8 +42,10 @@ internal sealed class JsonSettings : ISettings
         new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
 
     private readonly string _path;
-    private Dictionary<string, object> _values = new();
-    private bool _saveBlocked;
+    private Dictionary<string, object> _values = new();              // in effect
+    private readonly Dictionary<string, object?> _unsaved = new();   // set, not in the file yet (null: removed)
+    private string? _badText;   // the content BadCopy holds, which a save may replace
+    private bool _saveFailing;
 
     public JsonSettings(string path)
     {
@@ -57,6 +59,10 @@ internal sealed class JsonSettings : ISettings
     /// <summary>The copy kept of a file that could not be read; null when there is none.</summary>
     public string? BadCopy { get; private set; }
 
+    /// <summary>A change could not be written. It is in effect and is written with the next
+    /// one that can be; raised once until then.</summary>
+    public event Action<string>? SaveFailed;
+
     /// <summary>
     /// Read the file again. One that cannot be read never throws and changes nothing in
     /// memory (at startup that means the defaults); it is copied to
@@ -64,18 +70,38 @@ internal sealed class JsonSettings : ISettings
     /// </summary>
     public void Load()
     {
-        LoadError = BadCopy = null;
-        _saveBlocked = false;
+        LoadError = BadCopy = _badText = null;
+        string? text = null;
         try
         {
-            _values = File.Exists(_path) ? Parse(File.ReadAllText(_path)) : new();
+            text = ReadFile();
+            _values = Parse(text);
+            Apply(_unsaved, _values);
         }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (IsFileTrouble(e))
         {
             LoadError = e.Message;
-            try { File.Copy(_path, _path + ".bad", overwrite: true); BadCopy = _path + ".bad"; }
-            // Neither readable nor copyable: the only copy there is must not be replaced.
-            catch (Exception c) when (c is IOException or UnauthorizedAccessException) { _saveBlocked = true; }
+            try
+            {
+                File.Copy(_path, _path + ".bad", overwrite: true);
+                (BadCopy, _badText) = (_path + ".bad", text);
+            }
+            // Neither readable nor copyable: Save leaves the only copy there is alone.
+            catch (Exception c) when (c is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private static bool IsFileTrouble(Exception e) => e is JsonException or IOException or UnauthorizedAccessException;
+
+    // No file is the same as one with no settings.
+    private string ReadFile() => File.Exists(_path) ? File.ReadAllText(_path) : "{}";
+
+    private static void Apply(Dictionary<string, object?> changes, Dictionary<string, object> to)
+    {
+        foreach (var (key, value) in changes)
+        {
+            if (value == null) to.Remove(key);
+            else to[key] = value;
         }
     }
 
@@ -102,6 +128,7 @@ internal sealed class JsonSettings : ISettings
 
     public object? Get(string key) => _values.TryGetValue(key, out var v) ? v : null;
 
+    /// <summary>Takes effect at once, also when it cannot be saved (<see cref="SaveFailed"/>).</summary>
     public void Set(string key, object? value)
     {
         switch (value)
@@ -110,17 +137,46 @@ internal sealed class JsonSettings : ISettings
             case bool or long or double or string: _values[key] = value; break;
             default: throw new ArgumentException($"settings hold scalars only, not {value.GetType().Name}");
         }
+        _unsaved[key] = value;
         Save();
     }
 
-    private void Save()
+    // A sync client or virus scanner holds a new file for a moment: wait that out.
+    private static void Replace(string from, string to)
     {
-        if (_saveBlocked) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var tmp = _path + ".tmp";
-        var sorted = new SortedDictionary<string, object>(_values, StringComparer.Ordinal);
-        File.WriteAllText(tmp, JsonSerializer.Serialize(sorted, new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(tmp, _path, overwrite: true);
+        for (int attempt = 1; ; attempt++)
+        {
+            try { File.Move(from, to, overwrite: true); return; }
+            catch (Exception e) when (attempt < 4 && (e is IOException or UnauthorizedAccessException)) { Thread.Sleep(30); }
+        }
+    }
+
+    /// <summary>
+    /// Write what is not in the file yet, and only that: the user may have edited the file
+    /// since it was read, and that edit waits there for the next <see cref="Load"/>.
+    /// </summary>
+    public void Save()
+    {
+        if (_unsaved.Count == 0) return;
+        try
+        {
+            var text = ReadFile();
+            var content = text == _badText ? new Dictionary<string, object>(_values) : Parse(text);
+            Apply(_unsaved, content);
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            var tmp = _path + ".tmp";
+            var sorted = new SortedDictionary<string, object>(content, StringComparer.Ordinal);
+            File.WriteAllText(tmp, JsonSerializer.Serialize(sorted, new JsonSerializerOptions { WriteIndented = true }));
+            Replace(tmp, _path);
+            _unsaved.Clear();
+            _saveFailing = false;
+        }
+        catch (Exception e) when (IsFileTrouble(e))
+        {
+            if (_saveFailing) return;
+            _saveFailing = true;
+            SaveFailed?.Invoke(e.Message);
+        }
     }
 }
 
