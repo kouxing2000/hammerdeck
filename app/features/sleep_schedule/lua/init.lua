@@ -15,9 +15,10 @@
 local CHECK_INTERVAL = 10   -- seconds between schedule checks
 
 local function timeToSecs(hhmm)
-    local h, m = tostring(hhmm):match("^(%d+):(%d+)$")
-    assert(h, "sleep_schedule: bad time string '" .. tostring(hhmm) .. "' (want HH:MM)")
-    return (tonumber(h) * 3600 + tonumber(m) * 60) % 86400
+    local h, m = tostring(hhmm):match("^(%d%d?):(%d%d)$")
+    assert(h and tonumber(h) < 24 and tonumber(m) < 60,
+        "sleep_schedule: bad time string '" .. tostring(hhmm) .. "' (want HH:MM)")
+    return tonumber(h) * 3600 + tonumber(m) * 60
 end
 
 local function formatTime(totalSecs)

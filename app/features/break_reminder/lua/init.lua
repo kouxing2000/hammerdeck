@@ -242,6 +242,9 @@ return {
         end
 
         showUserRestOption = function()
+            -- A short screensaver or a refused lock may never send a wake event.
+            -- The next active tick must be able to rearm after the dialog closes.
+            s.restTimer = nil
             s.showingRestOption = true
             -- Don't interrupt active typing; retry shortly, bounded.
             if ctx.idleSeconds() > 2 or s.showRetryCount >= MAX_SHOW_RETRIES then

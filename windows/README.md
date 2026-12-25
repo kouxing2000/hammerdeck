@@ -28,6 +28,8 @@ It builds the app and puts it, with its own copy of the Lua under `app/`, into
 can then change or move without touching the installed copy. Run it again to update.
 `-StartAtLogin` also starts Hammerdeck at sign-in; if that was already on, it moves to the
 installed copy. `-Uninstall` removes the app and keeps settings, logs and usage data.
+Before updating or uninstalling, move personal files and custom usage data out of the
+installation folder because the installer stops when it finds extra files.
 
 ## Build, test, run from the checkout
 

@@ -82,5 +82,21 @@ return {
 
         registry.setEnabled("sleep_schedule", false)
         ok(registry.liveHandleCount() == 0, "sleep_schedule disable left no live handles")
+
+        local accepted = {}
+        for _, option in ipairs({ "sleepAt", "hardCapAt" }) do
+            local key = "hammerdeck.opt.sleep_schedule." .. option
+            local valid = fake.settings[key]
+            for _, invalid in ipairs({ "25:30", "01:60" }) do
+                fake.settings[key] = invalid
+                registry.setEnabled("sleep_schedule", true)
+                if registry.failures().start.sleep_schedule == nil or registry.liveHandleCount() ~= 0 then
+                    accepted[#accepted + 1] = option .. "=" .. invalid
+                end
+                registry.setEnabled("sleep_schedule", false)
+            end
+            fake.settings[key] = valid
+        end
+        ok(#accepted == 0, "out-of-range schedule times must fail at enable: " .. table.concat(accepted, ", "))
     end,
 }
