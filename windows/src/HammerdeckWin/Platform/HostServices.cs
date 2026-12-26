@@ -32,12 +32,12 @@ internal sealed class WinFormsScheduler(SynchronizationContext ui) : IScheduler
 /// <summary>
 /// The macOS host keeps settings in the `Hammerdeck` defaults domain; here it is
 /// one JSON object of scalars (bool / integer / number / string), the same value
-/// shapes the Lua settings contract allows.
+/// shapes the Lua settings contract allows. Whatever else is in the file is not ours: it
+/// stays there, as it is.
 /// </summary>
 internal sealed class JsonSettings : ISettings
 {
-    // Until there is a Settings window people edit this file by hand, so take what
-    // hand-editing leaves behind.
+    // People edit this file by hand, so take what that leaves behind.
     private static readonly JsonDocumentOptions Lenient =
         new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
 
@@ -75,7 +75,7 @@ internal sealed class JsonSettings : ISettings
         try
         {
             text = ReadFile();
-            _values = Parse(text);
+            _values = Scalars(Parse(text));
             Apply(_unsaved, _values);
         }
         catch (Exception e) when (IsFileTrouble(e))
@@ -110,18 +110,26 @@ internal sealed class JsonSettings : ISettings
         using var doc = JsonDocument.Parse(text, Lenient);
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
             throw new JsonException("the file must hold one { ... } object");
+        var content = new Dictionary<string, object>();
+        foreach (var p in doc.RootElement.EnumerateObject()) content[p.Name] = p.Value.Clone();
+        return content;
+    }
+
+    private static Dictionary<string, object> Scalars(Dictionary<string, object> content)
+    {
         var values = new Dictionary<string, object>();
-        foreach (var p in doc.RootElement.EnumerateObject())
+        foreach (var (key, element) in content)
         {
-            object? v = p.Value.ValueKind switch
+            var e = (JsonElement)element;
+            object? v = e.ValueKind switch
             {
                 JsonValueKind.True => true,
                 JsonValueKind.False => false,
-                JsonValueKind.String => p.Value.GetString(),
-                JsonValueKind.Number => p.Value.TryGetInt64(out var l) ? (object)l : p.Value.GetDouble(),
+                JsonValueKind.String => e.GetString(),
+                JsonValueKind.Number => e.TryGetInt64(out var l) ? (object)l : e.GetDouble(),
                 _ => null,
             };
-            if (v != null) values[p.Name] = v;
+            if (v != null) values[key] = v;
         }
         return values;
     }

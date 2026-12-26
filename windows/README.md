@@ -41,9 +41,10 @@ windows/src/HammerdeckWin/bin/Debug/net10.0-windows/Hammerdeck.exe
 ```
 
 The exe finds `app/` by walking up from its own folder, so run it from a checkout,
-or pass `--app <dir>` / set `HAMMERDECK_APP_DIR`. It lives in the tray: switch features
-on and off, show/hide the widget, open the usage folder or the logs, use Caps Lock as a
-modifier, Start at login, Reload, Quit.
+or pass `--app <dir>` / set `HAMMERDECK_APP_DIR`. It lives in the tray: open the
+Settings window (also with a double-click on the icon), switch features on and off,
+show/hide the widget, open the usage folder or the logs, use Caps Lock as a modifier,
+Start at login, Reload, Quit.
 
 **Start at login** writes a per-user `Run` registry entry for the exe you are
 running; `Hammerdeck.exe --start-at-login on|off` does the same without the tray.
@@ -70,7 +71,7 @@ Run it from the repo root.
 
 | Feature | At first start | Options (`hammerdeck.opt.<id>.<key>`) |
 |---|---|---|
-| `usage_stats` | on | `dir`, `showWidget`, ... |
+| `usage_stats` | on | `dir` ("~/.computer-usage"), `showWidget` (true), `screen` ("primary" or "secondary"), `keepMonths` (0: forever) |
 | `break_reminder` | off | `workMin` (25), `idleThresholdMin` (5), `dialogIdleDismissMin` (2) |
 | `sleep_schedule` | off | `sleepAt` ("00:30"), `snoozeMin` (15), `hardCapAt` ("01:00"), `weekendShiftMin` (60), `warn1Min` (10), `warn2Min` (5) |
 | `bing_daily` | off | `applyTo` ("all" or "primary") |
@@ -78,8 +79,15 @@ Run it from the repo root.
 | `insert_datetime` | off | `format` ("%m/%d/%Y %I:%M:%S %p", or "custom"), `customFormat` (a strftime pattern) |
 | `plain_paste` | off | `mode` ("plainText" or "newlinesToCommas") |
 
-Switch them under **Features** in the tray menu. Options go into
-`%APPDATA%\Hammerdeck\settings.json`; click Reload afterwards:
+Switch them, and change their options and shortcuts, in the **Settings** window. A change
+applies at once: a switch or a choice when you make it, a number, time or text on Enter or
+when you leave the field. A value the feature cannot use is not saved, and the reason is
+shown below it. The window's own words are English, like the tray menu's; the names of
+features and options follow the language of Windows.
+
+It all goes into `%APPDATA%\Hammerdeck\settings.json`, which you can also edit by hand; click
+Reload afterwards. Keys that Hammerdeck does not know stay in the file. A file that cannot be
+parsed is not used; it is kept as `settings.json.bad`:
 
 ```json
 { "hammerdeck.opt.sleep_schedule.sleepAt": "23:45" }
@@ -101,8 +109,11 @@ choose them again in Settings > Personalization > Background.
 
 The shared Lua names Mac modifiers. `cmd` is Ctrl here, as in ⌘V and Ctrl+V; together with
 `ctrl` it is Shift, so ⌃⌥⌘ is Ctrl+Alt+Shift. `alt` and `shift` stay what they are. The Win
-key is not used: input methods act on Ctrl+Win alone (WeChat Input does). To use other keys,
-set the trigger and click Reload:
+key is not used: input methods act on Ctrl+Win alone (WeChat Input does).
+
+To use other keys, click **Change...** in the Settings window and press them; Esc cancels. A
+shortcut needs Ctrl or Alt, or a function key. When another feature has the keys, the window
+asks first. A shortcut of two steps is shown there, but set in the file, followed by Reload:
 
 ```json
 {
@@ -115,14 +126,15 @@ That is Ctrl+Alt+V, and Ctrl+Shift+A followed by D.
 
 - A shortcut works in every program, so it hides what that program does with the same keys:
   Ctrl+Shift+V no longer opens the Markdown preview in VS Code.
-- When another program has already registered the combination, that shortcut does not work. The
-  tray menu then shows the feature with "(a shortcut is not working)", and its tooltip there
-  names each such shortcut and says why. So does a notification, which Windows cuts off when
-  it gets long. The feature's other shortcuts still work. Pick another one, or quit that
-  program and click Reload.
+- When another program has already registered the combination, the Settings window says so and
+  the old shortcut stays. When that program was there first at start, the shortcut does not
+  work. The tray menu then shows the feature with "(a shortcut is not working)", and its
+  tooltip there names each such shortcut and says why. So does a notification, which Windows
+  cuts off when it gets long. The feature's other shortcuts still work. Pick another one, or
+  quit that program and click **Try again** in the Settings window.
 - When two features want the same combination, the one that has it keeps it, also after a
   restart, and the other is reported in the same way. It gets the shortcut once the first one
-  is switched off.
+  is switched off, or with **Use it here** in the Settings window.
 - Text is typed once the shortcut's modifier keys are up, into the window that was in front
   when the action asked for it. If they stay down for a few seconds, nothing is typed and a
   message says so. A long text goes in parts, and typing stops when you switch windows.
@@ -138,9 +150,10 @@ That is Ctrl+Alt+V, and Ctrl+Shift+A followed by D.
 
 ### Caps Lock as Ctrl+Alt+Shift
 
-Off at first; switch it on in the tray menu (`hammerdeck.capsHyper` in `settings.json`). Hold
-Caps Lock and press P, and it is Ctrl+Alt+Shift+P: for the shortcuts above and for those of
-any other program. Two quick taps are the normal Caps Lock, one tap does nothing.
+Off at first; switch it on in the Settings window or the tray menu (`hammerdeck.capsHyper` in
+`settings.json`). Hold Caps Lock and press P, and it is Ctrl+Alt+Shift+P: for the shortcuts
+above and for those of any other program. Two quick taps are the normal Caps Lock, one tap
+does nothing.
 
 A program that runs as administrator keeps its keys to itself. While one is in front, Caps
 Lock is the normal one; Ctrl+Alt+Shift+P itself still works there.
@@ -153,13 +166,15 @@ Lock is the normal one; Ctrl+Alt+Shift+P itself still works there.
 | `LuaState.swift` | `src/HammerdeckWin/Bridge/LuaHost.cs` | Lua state, marshaling, callbacks |
 | `Native.swift` + `Native+*.swift` | `Bridge/Native.cs` + `Native.*.cs` | the `native` table, one file per domain |
 | `CapsHyperTap.swift` | `Platform/CapsKeys.cs` (the rules), `Platform/CapsHook.cs` (`WH_KEYBOARD_LL`) | Caps Lock as a modifier |
+| `SettingsView.swift`, `SettingsStore.swift` | `Ui/SettingsForm.cs`, `Platform/ShortcutRecorder.cs` | the Settings window, drawn from `registry.describe()`; what may be entered is decided by `registry.setOption` |
 | `UsageWidgetPanel.swift` | `Ui/UsageWidgetForm.cs` | desktop widget, drawn from `snapshot()` data |
+| `design/AppIcon.png` | `src/HammerdeckWin/Hammerdeck.ico`, made from it by `tools/make-icon.ps1` | the icon of the app, the tray and the Settings window |
 | defaults domain `Hammerdeck` | `%APPDATA%\Hammerdeck\settings.json` | settings (same `hammerdeck.*` keys) |
 | `~/Library/Application Support/Hammerdeck/logs` | `%APPDATA%\Hammerdeck\logs` | daily log |
 
-OS access sits behind the interfaces in `Platform/Abstractions.cs`. The tests swap
-in fakes there and drive the real feature Lua through the real bridge
-(`UsageStatsTests.cs`, `BackgroundFeatureTests.cs` and `TextFeatureTests.cs` in
+OS access sits behind the interfaces in `Platform/Abstractions.cs`. The tests swap in fakes
+there and drive the real feature Lua through the real bridge (`UsageStatsTests.cs`,
+`BackgroundFeatureTests.cs`, `TextFeatureTests.cs` and `SettingsWindowTests.cs` in
 `tests/HammerdeckWin.Tests/`). `RealInputTests.cs` uses the real clipboard and shortcuts: a
 clipboard of its own, not yours, and a combination nobody uses, for an instant.
 
@@ -208,13 +223,12 @@ Every other app uses its exe's FileDescription. See `Platform/AppIdentity.cs`.
 
 ## Not done yet
 
-- **Browser site tracking.** `browser_active_url` answers "no URL", so Chrome rows
-  carry no domain even with the option on. The feature promises incognito is never
-  recorded, so a real implementation (UI Automation or an extension) needs a
-  reliable private-window check first.
-- **Settings UI.** None yet: the tray switches features on and off, and options are
-  edited in `settings.json` (then Reload). A file that cannot be parsed is not used; it
-  is kept as `settings.json.bad`.
+- **Browser site tracking.** `browser_active_url` answers "no URL", so Chrome rows carry no
+  domain, and the Settings window leaves those options out. The feature promises incognito is
+  never recorded, so a real implementation (UI Automation or an extension) needs a reliable
+  private-window check first.
+- **Settings window.** Its own words are not translated yet, and a shortcut of two steps is
+  set in `settings.json`.
 - **The card of shortcuts.** On macOS it appears while Caps Lock is held; here nothing does.
 - **Shortcuts that hide one another.** `bind_hotkey` refuses `shadow`, which the keyboard modes
   of the window features need. The three keypad keys a PC does not have on their own

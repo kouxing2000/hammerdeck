@@ -145,7 +145,7 @@ return {
         { key = "applyTo", type = "enum", default = "all",
           values = { "all", "primary" },
           labels = { "All displays", "Main display only" },
-          label = "Apply wallpaper to" },
+          label = "Apply wallpaper to", restarts = true },
     },
 
     -- The recurring refresh is the `refresh` action's schedule trigger (visible

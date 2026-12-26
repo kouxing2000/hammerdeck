@@ -35,7 +35,7 @@ return {
     id          = "break_reminder",
 
     options = {
-        { key = "workMin",             type = "int", default = 25, label = "Work interval (min)", min = 5, max = 90 },
+        { key = "workMin",             type = "int", default = 25, label = "Work interval (min)", min = 5, max = 90, restarts = true },
         { key = "idleThresholdMin",    type = "int", default = 5,  label = "Idle pause threshold (min)", min = 1, max = 30 },
         { key = "dialogIdleDismissMin", type = "int", default = 2, label = "Idle during dialog counts as rest (min)", min = 1, max = 10 },
     },

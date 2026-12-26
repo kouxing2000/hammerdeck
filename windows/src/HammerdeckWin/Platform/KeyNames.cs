@@ -76,6 +76,34 @@ internal static partial class KeyNames
     public static int ParseKey(string name) => VirtualKeys.TryGetValue(name, out var vk)
         ? vk : throw new ArgumentException($"unknown key '{name}'");
 
+    // The other way round. Of two names for one key ("return", "enter") the first is the usual one.
+    private static readonly Dictionary<int, string> KeyNamesByCode =
+        VirtualKeys.GroupBy(k => k.Value, k => k.Key).ToDictionary(g => g.Key, g => g.First());
+
+    /// <summary>What the shared Lua calls a key; null when it has no name for it.</summary>
+    public static string? KeyName(int key) => KeyNamesByCode.GetValueOrDefault(key);
+
+    /// <summary>What the shared Lua calls these modifiers, so that <see cref="ParseModifiers"/>
+    /// gives them back. All three are ⌃⌥⌘, as its own shortcuts have them.</summary>
+    public static IReadOnlyList<string> LuaModifiers(Modifiers modifiers)
+    {
+        if (modifiers == Hyper) return ["cmd", "alt", "ctrl"];
+        var names = new List<string>();
+        if (modifiers.HasFlag(Modifiers.Ctrl)) names.Add("cmd");
+        if (modifiers.HasFlag(Modifiers.Alt)) names.Add("alt");
+        if (modifiers.HasFlag(Modifiers.Shift)) names.Add("shift");
+        return names;
+    }
+
+    /// <summary>Why the user cannot have this as a shortcut, whoever uses it now; null when they
+    /// can. A shortcut works in every program, so the keys people type with need Ctrl or Alt.</summary>
+    public static string? WhyNoShortcut(Modifiers modifiers, int key) =>
+        modifiers.HasFlag(Modifiers.Win) ? "The Windows key cannot be part of a shortcut here."
+        : KeyName(key) is not string name ? "Hammerdeck has no name for that key. Choose another one."
+        : (modifiers & (Modifiers.Ctrl | Modifiers.Alt)) == 0 && key is < 0x70 or > 0x87
+            ? $"{Text(modifiers, name)} alone would stop working everywhere else. Add Ctrl or Alt."
+        : null;
+
     /// <summary>"Ctrl+Alt+Shift+D"; the modifiers alone when <paramref name="key"/> is null.</summary>
     public static string Text(Modifiers modifiers, string? key)
     {

@@ -48,12 +48,12 @@ return {
     id          = "sleep_schedule",
 
     options = {
-        { key = "sleepAt",         type = "time", default = "00:30", label = "Sleep at (HH:MM)" },
+        { key = "sleepAt",         type = "time", default = "00:30", label = "Sleep at (HH:MM)", restarts = true },
         { key = "warn1Min",        type = "int",  default = 10, label = "First warning (min before)", min = 2, max = 60 },
         { key = "warn2Min",        type = "int",  default = 5,  label = "Countdown overlay (min before)", min = 1, max = 30 },
         { key = "snoozeMin",       type = "int",  default = 15, label = "Snooze length (min)", min = 5, max = 60 },
         { key = "hardCapAt",       type = "time", default = "01:00", label = "Snooze hard cap (HH:MM)" },
-        { key = "weekendShiftMin", type = "int",  default = 60, label = "Weekend shift (min)", min = 0, max = 180 },
+        { key = "weekendShiftMin", type = "int",  default = 60, label = "Weekend shift (min)", min = 0, max = 180, restarts = true },
     },
 
     -- Self-report the nightly schedule for the Automation Timeline. The two
@@ -233,6 +233,8 @@ return {
             -- Phase 2: countdown banner.
             if secsLeft <= w2 and secsLeft > CHECK_INTERVAL then
                 showCountdown(secsLeft)
+            elseif secsLeft > w2 then
+                dismissBanner()   -- the user has just moved the time, or this offset
             end
 
             -- Phase 3: sleep. (Re-fires on later ticks if the system refused

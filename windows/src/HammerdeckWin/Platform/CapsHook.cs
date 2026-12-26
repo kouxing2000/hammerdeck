@@ -42,6 +42,9 @@ internal sealed class CapsHook : IDisposable
 
     public bool Holds(int key) => _keys.Holds(key);
 
+    /// <inheritdoc cref="CapsKeys.Reset"/>
+    public void Reset() => _keys.Reset();
+
     private void Run()
     {
         _threadId = Win32.GetCurrentThreadId();

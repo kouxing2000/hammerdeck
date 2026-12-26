@@ -68,6 +68,16 @@ return {
         fake.fireTimers("every", 10)                   -- banner returns next poll
         ok(fake.liveBanner() ~= nil, "banner re-shown after reset while still in window")
 
+        -- The user moves the countdown, and then the time itself, while it is up.
+        registry.setOption("sleep_schedule", "warn2Min", 1)
+        fake.fireTimers("every", 10)
+        ok(fake.liveBanner() == nil, "a countdown that starts later now is taken down")
+        registry.setOption("sleep_schedule", "warn2Min", nil)
+        fake.fireTimers("every", 10)
+        ok(fake.liveBanner() ~= nil, "and is back with the old offset")
+        registry.setOption("sleep_schedule", "sleepAt", minutesFromNow(240))
+        ok(fake.liveBanner() == nil and fake.openDialog() == nil, "a new time takes down what announced the old one")
+
         registry.setEnabled("sleep_schedule", false)
         -- Target an exact minute boundary, then place "now" 5s past it so the poll
         -- lands inside the T-0 window deterministically.

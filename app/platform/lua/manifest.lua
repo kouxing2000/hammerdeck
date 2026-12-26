@@ -221,6 +221,13 @@ function manifest.validate(m)
         assert(type(m.onOptionChange) == "function",
             "feature '" .. m.id .. "': onOptionChange must be a function")
     end
+    -- Optional: checkOption(ctx, key, value) -> why not, for a value the option's type
+    -- alone cannot judge (a strftime pattern). registry.setOption asks it, also while the
+    -- feature is off; nil = fine.
+    if m.checkOption ~= nil then
+        assert(type(m.checkOption) == "function",
+            "feature '" .. m.id .. "': checkOption must be a function")
+    end
     -- Optional: dynamicActions(read) -> a list of extra action tables, expanded by
     -- the REGISTRY at register time (it passes a scoped option reader so the
     -- feature stays off the adapter seam). Lets a feature derive actions from its
@@ -523,6 +530,13 @@ function manifest.validate(m)
             assert(type(o.collapsible) == "boolean", "option '" .. o.key .. "' in '" ..
                 m.id .. "': collapsible must be true/false")
         end
+        -- Optional: a new value takes effect by starting the feature again, because it is
+        -- read only then (a folder), or would otherwise wait for the next cycle.
+        -- registry.setOption does that.
+        if o.restarts ~= nil then
+            assert(type(o.restarts) == "boolean", "option '" .. o.key .. "' in '" ..
+                m.id .. "': restarts must be true/false")
+        end
         -- Optional: `validate` marks a secret as externally verifiable -- the
         -- Settings UI renders a "Validate" button that checks the credential
         -- (and unlocks the options gated on it). The value names the provider
@@ -613,12 +627,18 @@ function manifest.hasCapability(m, name)
     return false
 end
 
--- Return the default value for an option key from a manifest.
-function manifest.defaultFor(m, key)
+-- The option a key names, or nil.
+function manifest.optionFor(m, key)
     for _, o in ipairs(m.options or {}) do
-        if o.key == key then return o.default end
+        if o.key == key then return o end
     end
     return nil
+end
+
+-- Return the default value for an option key from a manifest.
+function manifest.defaultFor(m, key)
+    local o = manifest.optionFor(m, key)
+    return o and o.default
 end
 
 return manifest
