@@ -41,7 +41,7 @@ for _, feature in ipairs(registry.all()) do
     if feature.id == "password_generator" then
         -- settings.json can be edited by hand, and a length that is not one would only show
         -- when the shortcut is pressed.
-        local length = manifest.optionFor(feature, "length")
+        local length = assert(manifest.optionFor(feature, "length"))
         feature.start = function(ctx)
             local why = options.refusal(length, ctx.opt("length"))
             if why then error(view.locOptionField(feature, length, "label", length.label) .. ": " .. why, 0) end
