@@ -385,8 +385,10 @@ has already done step 0.)
    but the result carries a `warning` when the grant is missing. Read it: the
    feature is on and bound, and its actions will onboard the grant instead of
    running, so a `run_action` that seems to do nothing is the missing permission
-   rather than a bug in your extension. Ask the user to grant it. Disable again
-   when you are done if the user had it off.
+   rather than a bug in your extension. Ask the user to grant it. The `warning`
+   also names each shortcut the feature is on without, because another feature or
+   rule has it or macOS refused it: `run_action` still works, but do not tell the
+   user to press those keys. Disable again when you are done if the user had it off.
 7. `run_action` — test-fire an enabled feature's action. It runs for real: an
    action that opens a panel puts it on the user's screen, and you cannot pick
    a row. Fire such an action once, confirm from the log that it filled, and

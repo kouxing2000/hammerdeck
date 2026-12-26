@@ -39,7 +39,8 @@ local function eachDay(fromISO, toISO, fn)
     if not (t and last) then return end
     while t <= last do
         fn(os.date("%Y-%m-%d", t), tonumber(os.date("%w", t)) + 1)
-        t = t + 86400
+        local d = os.date("*t", t)      -- by calendar day: a clock-change day is not 86400s
+        t = os.time({ year = d.year, month = d.month, day = d.day + 1, hour = 12 })
     end
 end
 

@@ -70,17 +70,44 @@ public sealed class HostRuntime : IDisposable
     }
 }
 
+/// <param name="Error">Why it is not running.</param>
 /// <param name="Times">The fixed times it acts at ("00:30", what happens), from its own schedule.</param>
 /// <param name="Shortcuts">The keys it reacts to ("Ctrl+Alt+Shift+P", what happens).</param>
+/// <param name="Unusable">The shortcuts it runs without ("Ctrl+Shift+V cannot be used: ..."), in
+/// words for the user.</param>
 public sealed partial record FeatureRow(string Id, string Name, string Description, bool Enabled, string? Error,
-    IReadOnlyList<(string At, string What)> Times, IReadOnlyList<(string Keys, string What)> Shortcuts)
+    IReadOnlyList<(string At, string What)> Times, IReadOnlyList<(string Keys, string What)> Shortcuts,
+    IReadOnlyList<string> Unusable)
 {
-    /// <summary>What a native said about the failure ("Ctrl+Shift+V cannot be used: ..."), in words
-    /// for the user. Null for any other error, which is one for the log.</summary>
-    public string? Reason => Error is string e && NativeError().Match(e) is { Success: true } m ? m.Groups[1].Value : null;
+    /// <summary>The feature in the tray menu, with what is wrong with it.</summary>
+    public string Title => Error != null ? Name + " (failed, see Open logs)"
+        : Unusable.Count > 0 ? Name + " (a shortcut is not working)" : Name;
+
+    /// <summary>Its tooltip there: each shortcut that does not work and why, what the feature
+    /// does, and its keys.</summary>
+    public string ToolTip => string.Join("\n", Refusals.Select(why => why + ".").Append(Description)
+        .Concat(Shortcuts.Select(s => $"{s.Keys}  {s.What}")));
+
+    /// <summary>What a notification says about it, a line for each problem. Empty when there is none.</summary>
+    public IReadOnlyList<string> Problems => Error != null && Refusals.Count == 0
+        ? [$"{Name} failed to start. See Open logs."] : Refusals.Select(why => $"{Name}: {why}.").ToList();
+
+    private IReadOnlyList<string> Refusals => Error == null ? Unusable
+        : ShortcutRefusal(Error) is string why ? [why] : [];
+
+    // What the native said about a shortcut. Null for any other error, which is one for the log.
+    private static string? ShortcutRefusal(string error) =>
+        ShortcutError().Match(error) is { Success: true } m ? m.Groups[1].Value : null;
 
     [GeneratedRegex(@"native\.bind_\w+: (.+)")]
-    private static partial Regex NativeError();
+    private static partial Regex ShortcutError();
+
+    // A feature that is on can still be without a shortcut (platform/keyclaims.lua, `waiting`).
+    // `err` is what the native said; without it, another shortcut of ours has the keys.
+    private static string? Waiting(IReadOnlyDictionary<string, object?> action) =>
+        action.GetValueOrDefault("waiting") is not IReadOnlyDictionary<string, object?> wait ? null
+        : wait.GetValueOrDefault("err") is string error ? ShortcutRefusal(error) ?? error
+        : Native.ShortcutRefused(Keys(action.GetValueOrDefault("trigger")) ?? "", "Hammerdeck already uses it");
 
     internal static FeatureRow From(IReadOnlyDictionary<string, object?> d) => new(
         Str(d, "id"), Str(d, "name"), KeyNames.ForWindows(Str(d, "description")), d.GetValueOrDefault("enabled") is true,
@@ -88,10 +115,11 @@ public sealed partial record FeatureRow(string Id, string Name, string Descripti
         Rows(d, "schedule").Where(e => e.GetValueOrDefault("at") is string)
             .Select(e => (Str(e, "at"), Str(e, "label"))).ToList(),
         Rows(d, "actions").Select(a => (Keys: Keys(a.GetValueOrDefault("trigger")), What: Str(a, "label")))
-            .Where(a => a.Keys != null).Select(a => (a.Keys!, a.What)).ToList());
+            .Where(a => a.Keys != null).Select(a => (a.Keys!, a.What)).ToList(),
+        Rows(d, "actions").Select(Waiting).OfType<string>().ToList());
 
     // A trigger as triggers.lua stores it. Null for one that is not a shortcut (a schedule, an
-    // event), or whose modifiers are misspelled in settings.json; Error tells about that.
+    // event), or whose modifiers are misspelled in settings.json; Unusable tells about that.
     private static string? Keys(object? trigger)
     {
         if (trigger is not IReadOnlyDictionary<string, object?> t || Str(t, "type") is not ("hotkey" or "chord")) return null;

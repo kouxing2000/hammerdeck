@@ -115,9 +115,14 @@ That is Ctrl+Alt+V, and Ctrl+Shift+A followed by D.
 
 - A shortcut works in every program, so it hides what that program does with the same keys:
   Ctrl+Shift+V no longer opens the Markdown preview in VS Code.
-- When another program has already registered the combination, the feature does not start and
-  says which shortcut it was, in a notification and in the tray menu. Pick another one, or
-  quit that program and click Reload.
+- When another program has already registered the combination, that shortcut does not work. The
+  tray menu then shows the feature with "(a shortcut is not working)", and its tooltip there
+  names each such shortcut and says why. So does a notification, which Windows cuts off when
+  it gets long. The feature's other shortcuts still work. Pick another one, or quit that
+  program and click Reload.
+- When two features want the same combination, the one that has it keeps it, also after a
+  restart, and the other is reported in the same way. It gets the shortcut once the first one
+  is switched off.
 - Text is typed once the shortcut's modifier keys are up, into the window that was in front
   when the action asked for it. If they stay down for a few seconds, nothing is typed and a
   message says so. A long text goes in parts, and typing stops when you switch windows.

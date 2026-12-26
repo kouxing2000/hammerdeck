@@ -44,6 +44,7 @@ local view = {}
 ---@field storedTrigger fun(m: table, a: table): table|nil user override only, nil if none
 ---@field startFailures fun(): table<string, string>      id -> start error
 ---@field loadFailures fun(): table[]                     { source, id?, error }
+---@field waiting fun(m: table, a: table): table|nil      why this shortcut is not live (keyclaims.waiting)
 local deps
 
 ---Wire the read model to live registry state. Called once, by registry.lua.
@@ -87,6 +88,14 @@ function view.commandLabel(m, a)
     return fname
 end
 
+-- What a question or a notice about a contested shortcut calls this action. Read
+-- mid-sentence and as a button title, so it has no " -- " in it.
+function view.keyOwner(m, a)
+    local fname = view.locName(m)
+    if #m.actions == 1 then return fname end
+    return i18n.format("keys.action", "%1$s: %2$s", fname, view.locActionLabel(m, a))
+end
+
 function view.locActionField(m, a, field, src)
     if src == nil then return nil end
     return i18n.tFeature(m.id, "action." .. a.id .. "." .. field, src)
@@ -124,6 +133,8 @@ function view.commandList(selfId)
     for _, m in ipairs(deps.all()) do
         if m.id ~= selfId and deps.isEnabled(m.id) then
             for _, a in ipairs(m.actions) do
+                -- A key somebody else holds would not run this if pressed.
+                local trigger = not deps.waiting(m, a) and deps.triggerFor(m, a) or nil
                 out[#out + 1] = {
                     featureId   = m.id,
                     featureName = view.locName(m),
@@ -140,8 +151,8 @@ function view.commandList(selfId)
                     -- ragged even if a future feature omits its icon. A bare SF
                     -- Symbol name (the palette wraps it as a "symbol:" token).
                     icon        = a.icon or m.icon or "puzzlepiece.fill",
-                    triggerDesc = triggers.describe(deps.triggerFor(m, a)),
-                    triggerGlyph = triggers.glyph(deps.triggerFor(m, a)),
+                    triggerDesc = triggers.describe(trigger),
+                    triggerGlyph = triggers.glyph(trigger),
                     -- "why this key" hint, only while the default still holds
                     -- (an override would make the mnemonic lie).
                     mnemonic    = (deps.storedTrigger(m, a) == nil)
@@ -190,7 +201,10 @@ function view.hyperLegend()
         if deps.isEnabled(m.id) then
             for _, a in ipairs(m.actions) do
                 local t = deps.triggerFor(m, a)
-                if isHyper(t) then
+                -- A shortcut waiting for its key is left off: the cap belongs to
+                -- whoever holds it. One the system refused stays, marked failed.
+                local wait = deps.waiting(m, a)
+                if isHyper(t) and not (wait and not wait.err) then
                     local desc = view.locActionField(m, a, "description", a.description)
                     if desc == nil or desc == "" then desc = view.locDesc(m) end
                     items[#items + 1] = {
@@ -207,8 +221,8 @@ function view.hyperLegend()
                         -- One-line "what it does", shown in the keyboard HUD's
                         -- hover hint (falls back to the feature description).
                         desc = desc,
-                        failed = startFailures[m.id] ~= nil,
-                        failReason = startFailures[m.id],
+                        failed = (startFailures[m.id] or wait) ~= nil,
+                        failReason = startFailures[m.id] or (wait and wait.err),
                         -- Collapse-only: read while grouping, never emitted.
                         featureName = view.locName(m),
                     }
@@ -270,9 +284,9 @@ function view.hyperLegend()
                 -- Several DIFFERENT bindings claim one physical key (two plain
                 -- hotkeys, or a hotkey and a chord prefix). At most one can win
                 -- at the OS level, and no single cap can honestly say which --
-                -- so say THAT instead of picking one. Reachable without an
-                -- author bug: triggerConflict only scans ENABLED features, and
-                -- shipped default triggers are never conflict-checked at all.
+                -- so say THAT instead of picking one. Only features that never
+                -- started can still collide here: keyclaims lets one live binding
+                -- have a key and leaves the others off the board.
                 -- Marked inert via the same channel a failed binding uses, so
                 -- the cap is never clickable and its reason reaches the hover
                 -- hint rather than a click that quietly does the wrong thing.
@@ -458,6 +472,7 @@ function view.describe()
                 defaultTrigger = a.defaultTrigger,
                 triggerOverridden = deps.storedTrigger(m, a) ~= nil,
                 triggerDesc = triggers.describe(current),
+                waiting = deps.waiting(m, a),
                 -- Created + bound by an option editor (its inline shortcut), so the
                 -- UI hides it from the generic per-action trigger sections.
                 dynamic = a.dynamic == true,

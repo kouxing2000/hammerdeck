@@ -38,6 +38,9 @@ final class SettingsStore: ObservableObject {
 
     private let lua: LuaState
 
+    /// Puts "who gets this key?" to the user. A variable so a test can answer.
+    var askKey: @MainActor (KeyQuestion) -> KeyAskDialog.Answer = KeyAskDialog.ask
+
     init(lua: LuaState) {
         self.lua = lua
     }
@@ -118,20 +121,24 @@ final class SettingsStore: ObservableObject {
         refresh()
     }
 
-    func setEnabled(_ id: String, _ on: Bool) {
+    /// `takes`: the user's answers about contested keys, by action id. Without one, an
+    /// action whose key is taken waits for it (registry.setEnabled).
+    func setEnabled(_ id: String, _ on: Bool, takes: [String: Bool] = [:]) {
         do {
-            try lua.call("platform.registry", "setEnabled", [.string(id), .bool(on)])
+            try lua.call("platform.registry", "setEnabled",
+                         [.string(id), .bool(on), .table(takes.mapValues { .bool($0) })])
         } catch {
             print("[hammerdeck] settings: setEnabled failed: \(error)")
         }
         refresh()
     }
 
-    /// The UI's enable/disable entry point (every toggle / "Enable" button). The
-    /// change ALWAYS goes through; enabling a feature that needs Accessibility we
-    /// do not have also kicks off the grant flow.
+    /// The UI's enable/disable entry point (every toggle / "Enable" button).
+    /// Enabling a feature whose key something else holds asks who gets it, and is
+    /// dropped if the user would rather change nothing; enabling one that needs
+    /// Accessibility we do not have also kicks off the grant flow.
     ///
-    /// It does not refuse. Onboarding is LAZY and per-use by design, stated at
+    /// A missing grant does not refuse. Onboarding is LAZY and per-use by design, stated at
     /// `ctx.lua`'s input gate: a generic up-front gate "would also short-circuit
     /// the window features, replacing their situation-specific onboarding with a
     /// generic one". `windows.focusedOrAlert` and `inputAllowed` each prompt AND
@@ -143,10 +150,18 @@ final class SettingsStore: ObservableObject {
     /// directly. Refusing on one of three paths only produced a catalog where the
     /// Essentials button enabled what the Toggle beside it rejected, and where a
     /// feature that shipped on could not be switched back on.
-    /// Returns nothing: the change always goes through. A `Bool` here would be a
-    /// signal that cannot go false, and every call site already discards it.
+    /// Returns nothing: the one thing that stops it is the user's own answer, and every
+    /// call site is a control bound to `features`, so it shows what happened.
     func requestSetEnabled(_ id: String, _ on: Bool) {
-        setEnabled(id, on)
+        var takes: [String: Bool] = [:]
+        for question in on ? enableQuestions(id) : [] {
+            switch askKey(question) {
+            case .wants:  takes[question.action] = true
+            case .holds:  takes[question.action] = false
+            case .cancel: return
+            }
+        }
+        setEnabled(id, on, takes: takes)
         // `axTrusted` rather than a second seam call: `setEnabled` ends in
         // `refresh()`, which just assigned it from the live read one line ago.
         if on,
@@ -154,6 +169,18 @@ final class SettingsStore: ObservableObject {
            !axTrusted {
             promptAccessibility()     // system prompt + heads-up + open the pane
         }
+    }
+
+    private func enableQuestions(_ id: String) -> [KeyQuestion] {
+        callList("platform.registry", "enableQuestions", [.string(id)],
+                 decode: { KeyQuestion(.enable, $0 as? [String: Any]) }) ?? []
+    }
+
+    /// Give a waiting shortcut or rule its key: the same as picking it in the popup.
+    func takeKey(_ wait: KeyWait) {
+        _ = try? lua.call("platform.keyclaims", "take", [.string(wait.claim)])
+        refresh()
+        refreshRules()
     }
 
     /// Hot-reload all features from disk: drops cached Lua modules, re-loads the
@@ -268,16 +295,38 @@ final class SettingsStore: ObservableObject {
                         decode: { $0 as? [String: Any] }) ?? []
     }
 
-    /// Toggle a rule on/off (binds/unbinds in the engine + persists).
+    /// Toggle a rule on/off (binds/unbinds in the engine + persists), asking first when
+    /// something else has its hotkey.
     func setRuleEnabled(_ id: String, _ on: Bool) {
-        _ = try? lua.call("platform.rules", "setEnabled", [.string(id), .bool(on)])
-        refreshRules()
+        defer { refreshAfterRuleChange() }
+        guard let takes = on ? askRuleKey(id, nil) : .some([]) else { return }
+        _ = try? lua.call("platform.rules", "setEnabled", [.string(id), .bool(on)] + takes)
     }
 
     /// Delete a rule.
     func removeRule(_ id: String) {
         _ = try? lua.call("platform.rules", "remove", [.string(id)])
+        refreshAfterRuleChange()
+    }
+
+    /// The catalog too: a rule can take a feature's key, or hand it back.
+    private func refreshAfterRuleChange() {
         refreshRules()
+        refresh()
+    }
+
+    /// Ask about a contested hotkey before a rule is saved (`json`) or switched on
+    /// (nil). Returns the engine's trailing `takes` argument, empty when there was
+    /// nothing to ask; nil when the user chose to change nothing.
+    private func askRuleKey(_ id: String?, _ json: String?) -> [LuaArg]? {
+        let args = [.string(id ?? "")] + (json.map { [LuaArg.string($0)] } ?? [])
+        guard let question = KeyQuestion(.rule, callValue("platform.rules", "keyQuestion", args))
+        else { return [] }
+        switch askKey(question) {
+        case .wants:  return [.bool(true)]
+        case .holds:  return [.bool(false)]
+        case .cancel: return nil
+        }
     }
 
     /// Fire a rule's effect ON DEMAND (the Rules list "Test" button) -- bypasses
@@ -292,13 +341,14 @@ final class SettingsStore: ObservableObject {
     }
 
     /// Add a rule from a JSON spec string. The engine validates (shape + context
-    /// policy); returns nil on success or a human-readable reason on refusal.
-    func addRule(_ json: String) -> String? {
-        defer { refreshRules() }
-        guard let r = callOkReason("platform.rules", "addJSON", [.string(json)]) else {
-            return "could not add rule"
+    /// policy); returns nil on success, else why nothing was saved.
+    func addRule(_ json: String) -> KeyRefusal? {
+        defer { refreshAfterRuleChange() }
+        guard let takes = askRuleKey(nil, json) else { return .unchanged }
+        guard let r = callOkReason("platform.rules", "addJSON", [.string(json)] + takes) else {
+            return .refused("could not add rule")
         }
-        return r.ok ? nil : (r.reason ?? "invalid rule")
+        return r.ok ? nil : .refused(r.reason ?? "invalid rule")
     }
 
     /// One rule's stored spec as pretty-printed JSON (the advanced "Edit as JSON"
@@ -342,32 +392,57 @@ final class SettingsStore: ObservableObject {
     }
 
     /// Update an existing rule in place from a JSON spec (the edit form's "Save
-    /// changes"). Keeps the id; same validation as add. nil on success / reason on refusal.
-    func updateRule(_ id: String, _ json: String) -> String? {
-        defer { refreshRules() }
-        guard let r = callOkReason("platform.rules", "updateJSON", [.string(id), .string(json)]) else {
-            return "could not update rule"
+    /// changes"). Keeps the id; same validation and same result as add.
+    func updateRule(_ id: String, _ json: String) -> KeyRefusal? {
+        defer { refreshAfterRuleChange() }
+        guard let takes = askRuleKey(id, json) else { return .unchanged }
+        guard let r = callOkReason("platform.rules", "updateJSON",
+                                   [.string(id), .string(json)] + takes) else {
+            return .refused("could not update rule")
         }
-        return r.ok ? nil : (r.reason ?? "invalid rule")
+        return r.ok ? nil : .refused(r.reason ?? "invalid rule")
     }
 
     // MARK: - Trigger rebinding (delegates to the tested registry.setTrigger)
 
-    /// Rebind one action of a feature. Returns nil on success, or a
-    /// human-readable reason if the registry refused (e.g. hotkey already taken).
-    func setTrigger(_ id: String, _ actionId: String, _ spec: TriggerSpec) -> String? {
+    /// Rebind one action of a feature, asking first when something else has the key.
+    /// Returns nil on success, else why the action is still on the trigger it had.
+    func setTrigger(_ id: String, _ actionId: String, _ spec: TriggerSpec) -> KeyRefusal? {
+        move([rebindQuestion(id, actionId, spec)], "setTrigger",
+             [.string(id), .string(actionId), spec.luaArg])
+    }
+
+    /// Change triggers through `function`, whose last argument says "take the key over
+    /// whoever has it". Asks every question first, so nothing has moved if the user backs
+    /// out. Leaving a key with its holder leaves the asker on the key it has: that is
+    /// "unchanged" too, not a shortcut given up for nothing.
+    private func move(_ questions: [KeyQuestion?], _ function: String, _ args: [LuaArg]) -> KeyRefusal? {
         defer { refresh() }
-        // setTrigger returns `true` or `false, reason` -- read both results.
-        guard let r = callOkReason("platform.registry", "setTrigger",
-                                   [.string(id), .string(actionId), spec.luaArg]) else {
-            return "could not apply trigger"
+        let asked = questions.compactMap { $0 }
+        guard asked.allSatisfy({ askKey($0) == .wants }) else { return .unchanged }
+        // These return `true` or `false, reason` -- read both results.
+        guard let r = callOkReason("platform.registry", function,
+                                   args + [.bool(!asked.isEmpty)]) else {
+            return .refused("could not apply trigger")
         }
-        return r.ok ? nil : (r.reason ?? "trigger conflict")
+        return r.ok ? nil : .refused(r.reason ?? "trigger conflict")
+    }
+
+    /// `spec` nil = back to the default.
+    private func rebindQuestion(_ id: String, _ actionId: String, _ spec: TriggerSpec?) -> KeyQuestion? {
+        KeyQuestion(.rebind, callValue("platform.registry", "rebindQuestion",
+                                       [.string(id), .string(actionId)] + (spec.map { [$0.luaArg] } ?? [])))
+    }
+
+    /// Who holds the key `spec` asks for, or nil when it is free to use. Lets an editor
+    /// say so while the combo is still being typed; applying it is what asks.
+    func keyHolder(_ id: String, _ actionId: String, _ spec: TriggerSpec) -> String? {
+        rebindQuestion(id, actionId, spec)?.holds
     }
 
     /// Advisory (soft) conflicts for a candidate hotkey/chord binding: macOS
     /// system shortcuts it collides with, plus common app shortcuts it would
-    /// shadow. Distinct from setTrigger's hard, in-app conflict (which blocks).
+    /// shadow. Distinct from another Hammerdeck shortcut on the key (which asks).
     /// Empty when clear; the caller still lets the user apply.
     func shortcutAdvisories(_ spec: TriggerSpec) -> [String] {
         guard spec.type == "hotkey" || spec.type == "chord" else { return [] }
@@ -375,10 +450,8 @@ final class SettingsStore: ObservableObject {
                         decode: { $0 as? String }) ?? []
     }
 
-    /// Read-only hard-conflict check: does `spec` collide with another ENABLED
-    /// Hammerdeck action? Returns the reason, or nil. Mirrors what setTrigger
-    /// would refuse -- used to render a row's live status WITHOUT mutating
-    /// anything (setTrigger persists; this doesn't).
+    /// Read-only: does `spec` collide with a Hammerdeck shortcut that is live now?
+    /// Returns the reason, or nil.
     func triggerConflict(_ id: String, _ actionId: String, _ spec: TriggerSpec) -> String? {
         callValue("platform.registry", "triggerConflict",
                   [.string(id), .string(actionId), spec.luaArg])
@@ -448,18 +521,22 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// Swap two actions' triggers (the Shortcut Map drag-to-swap). Atomic and
-    /// conflict-safe in the registry. Refreshes the catalog after.
-    func swapTriggers(_ idA: String, _ actionA: String, _ idB: String, _ actionB: String) {
-        _ = try? lua.call("platform.registry", "swapTriggers",
-                      [.string(idA), .string(actionA), .string(idB), .string(actionB)])
-        refresh()
+    /// Swap two actions' triggers (the Shortcut Map drag-to-swap). Atomic in the
+    /// registry; asks when a third shortcut has one of the two keys (possible while one
+    /// side is off). Refreshes the catalog after.
+    @discardableResult
+    func swapTriggers(_ idA: String, _ actionA: String, _ idB: String, _ actionB: String) -> KeyRefusal? {
+        let args: [LuaArg] = [.string(idA), .string(actionA), .string(idB), .string(actionB)]
+        let questions = callList("platform.registry", "swapQuestions", args,
+                                 decode: { KeyQuestion(.swap, $0 as? [String: Any]) }) ?? []
+        return move(questions, "swapTriggers", args)
     }
 
-    /// Drop one action's override, reverting to its declared default trigger.
-    func clearTrigger(_ id: String, _ actionId: String) {
-        _ = try? lua.call("platform.registry", "clearTrigger", [.string(id), .string(actionId)])
-        refresh()
+    /// Drop one action's override, reverting to its declared default trigger -- which
+    /// something else may have taken meanwhile, so this asks as well.
+    @discardableResult
+    func clearTrigger(_ id: String, _ actionId: String) -> KeyRefusal? {
+        move([rebindQuestion(id, actionId, nil)], "clearTrigger", [.string(id), .string(actionId)])
     }
 
     /// Fire one action of an enabled feature on demand (menubar quick triggers).

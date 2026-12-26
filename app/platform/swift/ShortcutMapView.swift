@@ -147,7 +147,7 @@ struct ShortcutMapView: View {
     }
 
     private func rowID(_ f: FeatureInfo, _ a: ActionInfo) -> String {
-        "\(f.id)|\(a.id)|\(a.triggerDesc)|\(f.enabled)"
+        "\(f.id)|\(a.id)|\(a.triggerDesc)|\(f.enabled)|\(a.waiting?.text ?? "")"
     }
 
     private func groupHeader(_ feature: FeatureInfo) -> some View {
@@ -209,6 +209,7 @@ struct ShortcutMapView: View {
 
 private enum RowStatus {
     case ok
+    case waiting(KeyWait)
     case soft(String)
     case hard(String)
     case unbound
@@ -275,7 +276,9 @@ private struct BindingRow: View {
         // never persisted. apply() is idempotent, so a focus-out with no change
         // is a no-op.
         .onChange(of: focusedField) { f in
-            if f == nil { apply() }
+            // On the next turn of the run loop: apply() can open the "who gets it?"
+            // popup, and a modal must not start inside a SwiftUI update.
+            if f == nil { DispatchQueue.main.async { apply() } }
         }
         .task(id: "\(editable)|\(mods.sorted().joined())|\(key)|\(follows)") {
             if editable { recomputeStatus() }
@@ -302,7 +305,8 @@ private struct BindingRow: View {
         guard parts.count == 2 else { return false }
         let (srcId, srcAction) = (parts[0], parts[1])
         if srcId == feature.id && srcAction == action.id { return false }
-        store.swapTriggers(srcId, srcAction, feature.id, action.id)
+        // After the drop is over: this can open a popup, and the drag holds the mouse.
+        DispatchQueue.main.async { store.swapTriggers(srcId, srcAction, feature.id, action.id) }
         return true
     }
 
@@ -444,9 +448,14 @@ private struct BindingRow: View {
     private var statusCell: some View {
         HStack(spacing: 5) {
             Circle().fill(statusColor).frame(width: 7, height: 7)
-            Text(statusText).lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(statusIsError ? .primary : .secondary)
-                .help(statusText)
+            if case .waiting(let wait) = status {
+                KeyWaitNotice(wait: wait, compact: true, take: { store.takeKey(wait) },
+                              setAnother: { if !capturing { startCapture() } })
+            } else {
+                Text(statusText).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(statusIsError ? .primary : .secondary)
+                    .help(statusText)
+            }
             Spacer()
             if action.triggerOverridden && editable {
                 Button(Strings.t("shortcuts.reset", default: "Reset")) { reset() }.buttonStyle(.link).font(.caption)
@@ -461,6 +470,7 @@ private struct BindingRow: View {
     private var statusColor: Color {
         switch status {
         case .ok:        return .green
+        case .waiting:   return .orange
         case .soft:      return .orange
         case .hard:      return .red
         case .unbound:   return .gray.opacity(0.5)
@@ -470,6 +480,7 @@ private struct BindingRow: View {
     private var statusText: String {
         switch status {
         case .ok:              return Strings.t("shortcuts.statusOK", default: "OK")
+        case .waiting(let w):  return w.text
         case .soft(let s):     return s
         case .hard(let s):     return s
         case .unbound:         return Strings.t("shortcuts.notBound", default: "not bound")
@@ -485,11 +496,16 @@ private struct BindingRow: View {
         guard editable else { return }
         if key.trimmingCharacters(in: .whitespaces).isEmpty { status = .unbound; return }
         let spec = buildSpec()
-        // Hard (in-app) conflict wins -- otherwise the .task recompute would
-        // clobber a rejected binding's red status back to green, since
-        // advisories only cover soft system/common-app collisions.
-        if let reason = store.triggerConflict(feature.id, action.id, spec) {
-            status = .hard(reason)
+        let stored = storedAction
+        if let wait = stored?.waiting, isBound(spec, stored?.trigger) {
+            status = .waiting(wait)
+            return
+        }
+        // A key another shortcut holds wins -- otherwise the .task recompute would
+        // show an unapplied combo as green, since advisories only cover soft
+        // system/common-app collisions.
+        if let holder = store.keyHolder(feature.id, action.id, spec) {
+            status = .hard(String(format: Strings.t("keys.wait.held", default: "In use by %@"), holder))
             return
         }
         let adv = store.shortcutAdvisories(spec)
@@ -509,37 +525,47 @@ private struct BindingRow: View {
         TriggerSpec.keyish(mods: mods, key: key, follows: follows)
     }
 
-    /// Apply the current mods+key (+ follow keys = chord) as the trigger. A hard
-    /// conflict (registry refusal) shows red and is NOT persisted; a soft
-    /// collision shows amber but still binds. An empty key just parks the row as
-    /// unbound. Idempotent: if the built spec already matches what's stored
-    /// (e.g. a focus-out with no edit), it just refreshes status, no rebind.
+    /// The action as the catalog has it now; `action` is the one this row was built with.
+    private var storedAction: ActionInfo? {
+        store.features.first { $0.id == feature.id }?.actions.first { $0.id == action.id }
+    }
+
+    /// Does `spec` say the same as the trigger in effect? Compare mods as a SET:
+    /// buildSpec orders them canonically (TriggerSpec.modOrder), but a never-edited
+    /// default carries them in the feature's declared order, so an ordered == would
+    /// false-negative and rebind needlessly on a plain focus-out.
+    private func isBound(_ spec: TriggerSpec, _ current: TriggerSpec?) -> Bool {
+        guard let current else { return false }
+        return current.type == spec.type && Set(current.mods) == Set(spec.mods)
+            && current.key == spec.key && current.follows == spec.follows
+    }
+
+    /// Apply the current mods+key (+ follow keys = chord) as the trigger. A key
+    /// another shortcut holds is asked about first; a registry refusal shows red and
+    /// is NOT persisted; a soft collision shows amber but still binds. An empty key
+    /// just parks the row as unbound. Idempotent: if the built spec already matches
+    /// what's stored (e.g. a focus-out with no edit), it just refreshes status, no
+    /// rebind.
     private func apply() {
         guard editable else { return }
         if key.trimmingCharacters(in: .whitespaces).isEmpty { status = .unbound; return }
         let spec = buildSpec()
-        let current = store.features.first { $0.id == feature.id }?
-            .actions.first { $0.id == action.id }?.trigger
-        // No-op if the built spec already matches what's stored. Compare mods as
-        // a SET: buildSpec orders them canonically (TriggerSpec.modOrder), but a
-        // never-edited default carries them in the feature's declared order, so an
-        // ordered == would false-negative and rebind needlessly on a plain focus-out.
-        if let current, current.type == spec.type,
-           Set(current.mods) == Set(spec.mods),
-           current.key == spec.key, current.follows == spec.follows {
-            recomputeStatus(); return
-        }
-        if let reason = store.setTrigger(feature.id, action.id, spec) {
-            status = .hard(reason)
-        } else {
-            recomputeStatus()
+        if isBound(spec, storedAction?.trigger) { recomputeStatus(); return }
+        switch store.setTrigger(feature.id, action.id, spec) {
+        case .refused(let reason): status = .hard(reason)
+        case .unchanged:           showStored()     // else the next focus-out asks again
+        case nil:                  recomputeStatus()
         }
     }
 
     private func reset() {
         store.clearTrigger(feature.id, action.id)
-        let t = store.features.first { $0.id == feature.id }?
-            .actions.first { $0.id == action.id }?.trigger
+        showStored()
+    }
+
+    /// Put the cells back on the trigger in effect.
+    private func showStored() {
+        let t = storedAction?.trigger
         mods = Set(t?.mods ?? [])
         key = t?.key ?? ""
         follows = (t?.follows ?? []).joined(separator: " ")

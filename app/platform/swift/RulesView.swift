@@ -97,6 +97,7 @@ struct RulesPageView: View {
                 } else {
                     ForEach(store.rules) { rule in
                         RulePageRow(store: store, rule: rule,
+                                    onEdit: { selection.wrappedValue = rule.id },
                                     onDelete: {
                                         if editing?.id == rule.id { editing = nil }
                                         store.removeRule(rule.id)
@@ -133,6 +134,7 @@ struct RulesPageView: View {
 private struct RulePageRow: View {
     @ObservedObject var store: SettingsStore
     let rule: RuleInfo
+    let onEdit: () -> Void
     let onDelete: () -> Void
 
     // The last "Test" outcome, shown in a popover anchored to the Test button
@@ -215,6 +217,9 @@ private struct RulePageRow: View {
                 if let status = fireStatus {
                     Text(status.text).font(.caption2)
                         .foregroundStyle(status.color).lineLimit(1)
+                }
+                if let wait = rule.waiting {
+                    KeyWaitNotice(wait: wait, take: { store.takeKey(wait) }, setAnother: onEdit)
                 }
             }
             Spacer()
@@ -2048,10 +2053,15 @@ private struct AddRuleForm: View {
             formError = Strings.t("rules.couldNotBuild", default: "could not build the rule")
             return
         }
-        let reason = isEditing ? store.updateRule(editing!.id, json) : store.addRule(json)
-        if let reason {
-            formError = reason
-        } else {
+        settle(isEditing ? store.updateRule(editing!.id, json) : store.addRule(json))
+    }
+
+    /// After a save. A user who chose to change nothing keeps the form as they left it.
+    private func settle(_ refusal: KeyRefusal?) {
+        switch refusal {
+        case .refused(let reason): formError = reason
+        case .unchanged:           formError = nil
+        case nil:
             editing = nil      // onChange resets the form back to add mode
             resetForm()
         }
@@ -2062,13 +2072,7 @@ private struct AddRuleForm: View {
     private func submitJSON() {
         let text = jsonText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { formError = Strings.t("rules.jsonEmpty", default: "the JSON is empty"); return }
-        let reason = isEditing ? store.updateRule(editing!.id, text) : store.addRule(text)
-        if let reason {
-            formError = reason
-        } else {
-            editing = nil
-            resetForm()
-        }
+        settle(isEditing ? store.updateRule(editing!.id, text) : store.addRule(text))
     }
 
     /// The JSON to seed the advanced editor with. Editing an existing rule shows

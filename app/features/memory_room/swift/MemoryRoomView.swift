@@ -124,7 +124,7 @@ struct MemoryRoomView: View {
     private var openShortcut: String? {
         guard let action = store.features.first(where: { $0.id == MemoryRoomPage.featureId })?
                 .actions.first(where: { $0.id == "open" }),
-              let t = action.trigger, t.type == "hotkey" || t.type == "chord"
+              let t = action.liveTrigger, t.type == "hotkey" || t.type == "chord"
         else { return nil }
         let glyph = shortcutGlyph(t)
         return glyph.isEmpty ? nil : glyph

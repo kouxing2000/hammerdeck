@@ -352,7 +352,10 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSApplicationDelegate
         // compact glyph (e.g. "⌃⌥⌘C C", "every 30m") as a dim INLINE suffix --
         // an attributedTitle can't reach the flush-right column (see the StatusBar
         // note in the layer map), but it stops a bound action from looking unbound.
-        if let t = action.trigger, t.type == "hotkey", let ke = Self.keyEquivalent(for: t.key) {
+        // A key that something else holds is not shown: pressing it would run that instead.
+        if let wait = action.waiting {
+            mi.toolTip = wait.text
+        } else if let t = action.trigger, t.type == "hotkey", let ke = Self.keyEquivalent(for: t.key) {
             mi.keyEquivalent = ke
             mi.keyEquivalentModifierMask = Self.modifierMask(t.mods)
         } else if let t = action.trigger, case let glyph = shortcutGlyph(t), !glyph.isEmpty {

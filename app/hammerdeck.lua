@@ -70,22 +70,26 @@ if os.getenv("HAMMERDECK_NO_FIRSTRUN") == nil
     adapter.setSetting("hammerdeck.firstRun.done", true)
 end
 
-registry.startAll()
-
 -- Automation rules: bind author-configured trigger->effect rules over the live
 -- catalog (M0: `command` effects that run a feature action). The rules config is
 -- read from the `hammerdeck.rules` setting (JSON) -- the same key a future
 -- builder UI will write. Quarantined: a bad rules config logs and is skipped, it
 -- never breaks feature boot.
+--
+-- One batch with the features: a rule's shortcut is the user's own, so it has to
+-- compete with the shipped defaults, not arrive after they are bound.
 local rules = require("platform.rules")
-local okRules, errRules = pcall(function()
-    rules.loadFromSettings()
-    -- Safe mode: Option held at launch loads the rules but binds none (see
-    -- rules.setPaused) -- the way back in when a rule makes the Mac unusable.
-    if adapter.isModifierHeld("alt") then rules.enterSafeMode() end
-    rules.startAll()
+require("platform.keyclaims").batch(function()
+    registry.startAll()
+    local okRules, errRules = pcall(function()
+        rules.loadFromSettings()
+        -- Safe mode: Option held at launch loads the rules but binds none (see
+        -- rules.setPaused) -- the way back in when a rule makes the Mac unusable.
+        if adapter.isModifierHeld("alt") then rules.enterSafeMode() end
+        rules.startAll()
+    end)
+    if not okRules then adapter.log("rules engine boot FAILED: " .. tostring(errRules)) end
 end)
-if not okRules then adapter.log("rules engine boot FAILED: " .. tostring(errRules)) end
 
 -- Wire the rules engine into "Reload Features" / the MCP `reload` tool. This is
 -- the composition root: registry cannot require rules (rules reaches registry

@@ -360,7 +360,8 @@ final class McpServer: ObservableObject {
                  + "enable the extension you just wrote before test-firing it. Enabling a "
                  + "SERVICE runs its start(ctx). A feature needing the Accessibility grant "
                  + "still enables; the result carries a `warning` when the grant is missing, "
-                 + "and its actions will onboard the grant instead of running.",
+                 + "and its actions will onboard the grant instead of running. The `warning` "
+                 + "also names each shortcut that does not work, because something else has it.",
                  ["feature_id": ["type": "string"],
                   "enabled": ["type": "boolean", "description": "true to enable"]],
                  required: ["feature_id", "enabled"]),
@@ -534,8 +535,12 @@ final class McpServer: ObservableObject {
                                 as? [String: Any])?[id] as? String {
                 return toolFailure("enabled \(id), but it failed to start: \(why).\(axNote)")
             }
-            if axMissing {
-                return try toolResult(["id": id, "enabled": on, "warning": String(axNote.dropFirst())])
+            // On, but a shortcut can still be somebody else's: nobody was here to ask who
+            // gets it, and the agent is about to tell the user which keys to press.
+            let after = (try registryFirst("describe") as? [[String: Any]]) ?? []
+            let warning = Self.shortcutNote(after.first { $0["id"] as? String == id }) + axNote
+            if !warning.isEmpty {
+                return try toolResult(["id": id, "enabled": on, "warning": String(warning.dropFirst())])
             }
             return try toolResult(["id": id, "enabled": on])
         case "read_log":
@@ -569,6 +574,17 @@ final class McpServer: ObservableObject {
             throw RpcError(code: -32603, message: "guide missing at \(Self.guidePath)")
         }
         return text
+    }
+
+    /// The shortcuts a feature is on without, from its `describe` row; "" when there are none.
+    private static func shortcutNote(_ row: [String: Any]?) -> String {
+        let notes = (row?["actions"] as? [[String: Any]] ?? []).compactMap { action -> String? in
+            guard let wait = KeyWait(action["waiting"] as? [String: Any]) else { return nil }
+            return " \(action.str("triggerDesc")) (\(action.str("label"))) does not work: "
+                + (wait.failure.map { "macOS refused it, \($0)." } ?? "it is in use by \(wait.by).")
+        }
+        return notes.isEmpty ? "" : notes.joined()
+            + " run_action still works. The user can pick another shortcut, or who gets this one, in Settings."
     }
 
     nonisolated static func tailOfNewestLog(lines: Int, in dir: URL = Native.logsDir) -> String? {
