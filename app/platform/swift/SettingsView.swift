@@ -236,7 +236,8 @@ private struct FeatureRow: View {
                     }
                     Text(feature.name)
                 }
-                Text(feature.failed ? Strings.t("settings.failed_to_load", default: "Failed to load") : feature.triggerDesc)
+                Text(feature.failed ? Strings.t("settings.failed_to_load", default: "Failed to load")
+                     : feature.waiting?.text ?? feature.triggerDesc)
                     .font(.caption)
                     .foregroundStyle(feature.failed ? .red : .secondary)
             }
@@ -1017,6 +1018,8 @@ private struct TriggerRow: View {
     // the first row's unapplied shortcut, on a click that reads as navigation.
     // Per-row state means only an explicit collapse can drop an edit.
     @State private var expanded: Bool
+    // "Set another one" on the notice: open the editor and listen for the new combo.
+    @State private var recordNow = false
 
     init(store: SettingsStore, feature: FeatureInfo, action: ActionInfo, startsExpanded: Bool) {
         self.store = store
@@ -1027,48 +1030,63 @@ private struct TriggerRow: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
-            TriggerEditor(store: store, feature: feature, action: action)
+            TriggerEditor(store: store, feature: feature, action: action, recordNow: $recordNow)
                 // Remount when the bound trigger changes so local edit
                 // state re-seeds from the new current spec.
                 .id("\(feature.id)|\(action.id)|\(action.triggerDesc)")
         } label: {
-            HStack(spacing: 6) {
-                Text(action.label)
-                    .fontWeight(.medium)
-                // The "why this key" hint survives collapsing as a badge -- it is
-                // the one teaching device this layout could otherwise cost, and it
-                // only ever describes the DEFAULT binding (hidden once rebound,
-                // same rule the expanded hint follows).
-                if !action.mnemonic.isEmpty && !action.triggerOverridden {
-                    Image(systemName: "lightbulb")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .help(action.mnemonic)
-                }
-                Spacer(minLength: 8)
-                let glyph = shortcutGlyph(action.trigger)
-                if glyph.isEmpty {
-                    Text(Strings.t("settings.no_shortcut", default: "None"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ShortcutPill(glyph: glyph)
-                        .foregroundStyle(.primary)
-                        .overlay(RoundedRectangle(cornerRadius: 5)
-                            .stroke(.primary.opacity(0.12), lineWidth: 0.5))
+            VStack(alignment: .leading, spacing: 3) {
+                binding
+                if let wait = action.waiting {
+                    KeyWaitNotice(wait: wait, take: { store.takeKey(wait) }, setAnother: {
+                        expanded = true
+                        recordNow = true
+                    })
                 }
             }
-            // Without this the glyph pill is a separate element and a
-            // screen-reader user hears the label with no binding attached.
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(action.label), \(action.triggerDesc)")
-            // The lightbulb carries the mnemonic as a .help tooltip, which is
-            // mouse-only; combining the row drops it from the accessibility tree
-            // entirely, so it is restated as a hint -- under the SAME
-            // rebound-hides-it condition as the badge, since the mnemonic
-            // explains the DEFAULT key and misleads once that key is gone.
-            .accessibilityHint(action.triggerOverridden ? "" : action.mnemonic)
         }
+    }
+
+    private var binding: some View {
+        HStack(spacing: 6) {
+            Text(action.label)
+                .fontWeight(.medium)
+            // The "why this key" hint survives collapsing as a badge -- it is
+            // the one teaching device this layout could otherwise cost, and it
+            // only ever describes the DEFAULT binding (hidden once rebound,
+            // same rule the expanded hint follows).
+            if !action.mnemonic.isEmpty && !action.triggerOverridden {
+                Image(systemName: "lightbulb")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .help(action.mnemonic)
+            }
+            Spacer(minLength: 8)
+            let glyph = shortcutGlyph(action.trigger)
+            if glyph.isEmpty {
+                Text(Strings.t("settings.no_shortcut", default: "None"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ShortcutPill(glyph: glyph)
+                    .foregroundStyle(.primary)
+                    .overlay(RoundedRectangle(cornerRadius: 5)
+                        .stroke(.primary.opacity(0.12), lineWidth: 0.5))
+                    .opacity(action.waiting == nil ? 1 : 0.4)
+            }
+        }
+        // Without this the glyph pill is a separate element and a
+        // screen-reader user hears the label with no binding attached.
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(action.label), \(action.triggerDesc)")
+        // Said here as well as in the notice below: the pill alone reads as working.
+        .accessibilityValue(action.waiting?.text ?? "")
+        // The lightbulb carries the mnemonic as a .help tooltip, which is
+        // mouse-only; combining the row drops it from the accessibility tree
+        // entirely, so it is restated as a hint -- under the SAME
+        // rebound-hides-it condition as the badge, since the mnemonic
+        // explains the DEFAULT key and misleads once that key is gone.
+        .accessibilityHint(action.triggerOverridden ? "" : action.mnemonic)
     }
 }
 
@@ -1433,33 +1451,7 @@ private struct OptionEditor: View {
         case "placementList":
             VStack(alignment: .leading, spacing: 4) {
                 if !opt.collapsible { Text(opt.label) }
-                PlacementListEditor(
-                    json: store.optionValue(featureId, opt) as? String
-                        ?? (opt.defaultValue as? String ?? ""),
-                    onChange: { store.setOptionValue(featureId, opt, $0) },
-                    // Adding/removing/renaming a snap changes the feature's action
-                    // set/labels, which only re-derive on register -- so a commit
-                    // reloads the catalog to bind the new snap's action live.
-                    reload: { store.reload() },
-                    // The shortcut lives in the row: read/write the hotkey of the
-                    // snap's "preset_<id>" action so shape + key sit in one place.
-                    comboFor: { pid in
-                        let a = store.features.first { $0.id == featureId }?
-                            .actions.first { $0.id == "preset_" + pid }
-                        if let t = a?.trigger, t.type == "hotkey" {
-                            return SnapCombo(mods: Set(t.mods), key: t.key)
-                        }
-                        return SnapCombo(mods: [], key: "")
-                    },
-                    bind: { pid, mods, key in
-                        // keyish() is the canonical "editor fields -> spec" factory
-                        // (mod order + key casing), shared with the trigger editor.
-                        // Returns setTrigger's refusal reason (nil on success) so the
-                        // row can revert a rejected combo instead of showing a phantom.
-                        store.setTrigger(featureId, "preset_" + pid,
-                                         TriggerSpec.keyish(mods: mods, key: key, follows: ""))
-                    }
-                )
+                PlacementListEditor(store: store, featureId: featureId, option: opt)
             }
         default:
             LabeledContent(opt.label, value: String(format: Strings.t("settings.editor_not_built", default: "(%@ editor not built yet)"), opt.type))
@@ -1622,6 +1614,7 @@ private struct TriggerEditor: View {
     @ObservedObject var store: SettingsStore
     let feature: FeatureInfo
     let action: ActionInfo
+    @Binding var recordNow: Bool
 
     @State private var mode: TriggerMode
     @State private var mods: Set<String>
@@ -1643,10 +1636,11 @@ private struct TriggerEditor: View {
     private let seedAt: String
     private let seedEvent: String
 
-    init(store: SettingsStore, feature: FeatureInfo, action: ActionInfo) {
+    init(store: SettingsStore, feature: FeatureInfo, action: ActionInfo, recordNow: Binding<Bool>) {
         self.store = store
         self.feature = feature
         self.action = action
+        _recordNow = recordNow
         let t = action.trigger ?? TriggerSpec()
         let m: TriggerMode
         switch t.type {
@@ -1722,7 +1716,7 @@ private struct TriggerEditor: View {
         switch mode {
         case .hotkey:
             LabeledContent(Strings.t("settings.shortcut", default: "Shortcut")) {
-                ShortcutRecorder(mods: $mods, key: $key)
+                ShortcutRecorder(mods: $mods, key: $key, recordNow: $recordNow)
             }
         case .chord:
             // Prefix + follow keys on ONE row: record the prefix, then the
@@ -1735,7 +1729,8 @@ private struct TriggerEditor: View {
                 // The follows field is bordered (a "type here" box) to set it
                 // apart from the prefix's glyph display, mirroring the grid.
                 HStack(spacing: 12) {
-                    ShortcutRecorder(mods: $mods, key: $key, placeholder: "Record prefix")
+                    ShortcutRecorder(mods: $mods, key: $key, recordNow: $recordNow,
+                                     placeholder: "Record prefix")
                     Text(Strings.t("settings.then", default: "then"))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 4)
@@ -1781,9 +1776,8 @@ private struct TriggerEditor: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
 
-        // Soft, advisory warnings (system / common-app collisions). Unlike a
-        // hard conflict these never block Apply -- the user may still want the
-        // key; they just see what it costs.
+        // Soft, advisory warnings (system / common-app collisions). They never
+        // block Apply -- the user may still want the key; they just see what it costs.
         ForEach(advisories, id: \.self) { warning in
             Label(warning, systemImage: "info.circle")
                 .foregroundStyle(.secondary)
@@ -1792,8 +1786,10 @@ private struct TriggerEditor: View {
         }
 
         HStack {
-            Button(Strings.t("settings.apply", default: "Apply")) { conflict = store.setTrigger(feature.id, action.id, buildSpec()) }
-                .disabled(applyDisabled || !dirty || conflict != nil)
+            Button(Strings.t("settings.apply", default: "Apply")) {
+                settle(store.setTrigger(feature.id, action.id, buildSpec()))
+            }
+                .disabled(applyDisabled || !dirty)
             // Once the edit differs from what's applied, let the user back out
             // in place (discard the unapplied change) without navigating away.
             if dirty {
@@ -1802,8 +1798,7 @@ private struct TriggerEditor: View {
             }
             if action.triggerOverridden {
                 Button(Strings.t("settings.reset_to_default", default: "Reset to default")) {
-                    store.clearTrigger(feature.id, action.id)
-                    conflict = nil
+                    settle(store.clearTrigger(feature.id, action.id))
                 }
             }
             Spacer()
@@ -1822,14 +1817,25 @@ private struct TriggerEditor: View {
     private func refreshAdvisories() {
         let isKeyish = (mode == .hotkey || mode == .chord)
         advisories = isKeyish ? store.shortcutAdvisories(buildSpec()) : []
-        // Surface a hard in-app conflict LIVE (the moment a taken combo is
-        // recorded/typed), not only after Apply -- the recorder now captures
-        // such combos instead of firing them, so the warning is how the user
-        // learns it's taken. Only for a complete combo; schedule/event keep the
-        // Apply-set value.
+        // Say that a combo is taken LIVE (the moment it is recorded/typed), so the
+        // question Apply asks is no surprise. Only for a complete, unapplied combo;
+        // schedule/event keep the Apply-set value.
         if isKeyish {
-            conflict = applyDisabled ? nil
-                : store.triggerConflict(feature.id, action.id, buildSpec())
+            conflict = applyDisabled || !dirty ? nil
+                : store.keyHolder(feature.id, action.id, buildSpec()).map {
+                    String(format: Strings.t("keys.edit.taken",
+                                             default: "In use by %@ -- Apply asks who gets it"), $0)
+                }
+        }
+    }
+
+    /// After Apply or Reset. A user who chose to change nothing gets the fields back on
+    /// the shortcut in effect: leaving the other combo there would read as pending.
+    private func settle(_ refusal: KeyRefusal?) {
+        switch refusal {
+        case .unchanged:           revertEdit()
+        case .refused(let reason): conflict = reason
+        case nil:                  conflict = nil
         }
     }
 

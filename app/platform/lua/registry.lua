@@ -16,6 +16,7 @@
 local adapter   = require("platform.adapter")
 local manifest  = require("platform.manifest")
 local triggers  = require("platform.triggers")
+local keyclaims = require("platform.keyclaims")
 local ctxlib    = require("platform.ctx")
 local json      = require("platform.json")
 local capscan   = require("platform.capscan")
@@ -551,12 +552,8 @@ local function makeConfirmFlash(m)
     end
 end
 
--- Bind one action's trigger inside the feature's scope and record the live
--- handle. The lifecycle's subtlest line -- kept in one place so the four call
--- sites can't drift. ASSIGNMENT-ONLY by contract: it must NOT pcall internally,
--- because each caller owns failure isolation at its own granularity (bindFeature
--- wraps the whole action loop in one pcall; setTrigger/swapTriggers wrap per
--- action; clearTrigger trusts its own default trigger and wraps nothing).
+-- Bind one action's trigger inside the feature's scope and return the live handle.
+-- It must NOT pcall internally: keyclaims calls it, and owns what a refusal means.
 local function bindAction(b, m, a, spec)
     -- The hotkey combo that fires this action, so a modal the action enters can
     -- accept its bare keys with those modifiers STILL held (the Hyper-leader
@@ -572,8 +569,7 @@ local function bindAction(b, m, a, spec)
     -- Automated = fired with nobody present (schedule / system event). Only these
     -- get the optional "which feature ran" toast; manual hotkey/chord fires don't.
     local isAutomated = triggers.isAutomated(spec)
-    b.actionHandles[a.id] =
-        b.scope.adopt(triggers.bind(spec, function()
+    return b.scope.adopt(triggers.bind(spec, function()
             b.ctx._leaderMods, b.ctx._leaderKey = leaderMods, leaderKey
             local fired = runActionGuarded(m, a, b.ctx)
             b.ctx._leaderMods, b.ctx._leaderKey = nil, nil
@@ -692,6 +688,19 @@ function registry.apiSurface(id)
     }
 end
 
+-- One action's claim on `spec`. `own` = the user picked this key, so at launch it goes
+-- ahead of a shipped default that wants the same one.
+---@return KeyClaim
+local function claimFor(m, a, spec, own)
+    return {
+        spec = spec, own = own,
+        name = function() return view.keyOwner(m, a) end,
+        bind = function() return bindAction(bound[m.id], m, a, spec) end,
+    }
+end
+
+-- Start a feature and put in its claims. The caller settles them: at launch every
+-- feature claims first, so that who gets a key never depends on who loaded first.
 local function bindFeature(m)
     if bound[m.id] then return end               -- already live
     startFailures[m.id] = nil                     -- a retry clears the prior failure
@@ -701,26 +710,16 @@ local function bindFeature(m)
         if not okR then return nil end
         return triggerFor(m, a)
     end, extra, makeConfirmFlash(m))
-    local b = { ctx = ctx, scope = scope, actionHandles = {} }
-    bound[m.id] = b
+    bound[m.id] = { ctx = ctx, scope = scope }
 
-    -- Quarantine the feature's own start/bind code: a throw here (bad trigger
-    -- spec, exception in start(ctx)) must not abort startAll() and strand the
-    -- rest of the catalog. Fire-time errors in an action handler are contained
-    -- separately at the bridge's callRef boundary.
+    -- Quarantine the feature's own start code: a throw in start(ctx) must not abort
+    -- startAll() and strand the rest of the catalog. A key that cannot be bound costs
+    -- that action alone (keyclaims); fire-time errors in an action handler are
+    -- contained separately at the bridge's callRef boundary.
     local ok, err = pcall(function()
         if m.start then
             m.start(ctx)
             adapter.log(m.id .. ": started")
-        end
-        for _, a in ipairs(m.actions) do
-            local spec = triggerFor(m, a)
-            if spec then
-                bindAction(b, m, a, spec)
-                adapter.log(m.id .. "." .. a.id .. ": bound (" .. spec.type .. ")")
-            else
-                adapter.log(m.id .. "." .. a.id .. ": no trigger; manual only")
-            end
         end
     end)
 
@@ -732,13 +731,25 @@ local function bindFeature(m)
         scope.teardown()
         bound[m.id] = nil
         startFailures[m.id] = tostring(err)
-        adapter.log(m.id .. ": start/bind FAILED: " .. tostring(err))
+        adapter.log(m.id .. ": start FAILED: " .. tostring(err))
+        return
+    end
+    for _, a in ipairs(m.actions) do
+        local spec = triggerFor(m, a)
+        if spec then
+            keyclaims.put(fireKey(m, a), claimFor(m, a, spec, storedTrigger(m, a) ~= nil))
+        else
+            adapter.log(fireKey(m, a) .. ": no trigger; manual only")
+        end
     end
 end
 
 local function unbindFeature(m)
     startFailures[m.id] = nil
-    for _, a in ipairs(m.actions) do fireFailures[fireKey(m, a)] = nil end
+    for _, a in ipairs(m.actions) do
+        fireFailures[fireKey(m, a)] = nil
+        keyclaims.drop(fireKey(m, a))
+    end
     local b = bound[m.id]
     if not b then return end
     if m.stop then
@@ -787,7 +798,7 @@ end
 -- `require` re-reads them from disk, then re-load the catalog and re-bind
 -- whatever was enabled. Enabled-state/options persist (they live in settings),
 -- so the user's selections survive. Returns { count, failures }.
-function registry.reload()
+local function reload()
     -- Re-read i18n catalogs too, so "Reload Features" also picks up edited
     -- translations (same locale; a language CHANGE still needs a relaunch).
     i18n.configure({ locale = i18n.locale() })
@@ -827,6 +838,11 @@ function registry.reload()
     end
     adapter.log("reloaded catalog: " .. #registry.all() .. " features, "
         .. #loadFailures .. " failed" .. ruleNote)
+end
+
+-- Batched, so that features and rules compete for their keys together, as at launch.
+function registry.reload()
+    keyclaims.batch(reload)
     return { count = #registry.all(), failures = #loadFailures }
 end
 
@@ -868,66 +884,115 @@ function registry.reset()
     require("loader").setExtensionsRoot(nil)
 end
 
-function registry.setEnabled(id, on)
+-- `takes` answers registry.enableQuestions, one entry per action asked about: true =
+-- it gets the key, false = whoever has it keeps it. Without an answer (a bulk enable,
+-- an agent) the holder keeps the key and this feature's action waits for it.
+---@param id string
+---@param on boolean
+---@param takes table<string, boolean>|nil
+function registry.setEnabled(id, on, takes)
     local m = features[id]
     assert(m, "no such feature: " .. id)
     adapter.setSetting(enabledKey(id), on == true)
-    if on then bindFeature(m) else unbindFeature(m) end
+    if on then
+        bindFeature(m)
+        for actionId, take in pairs(takes or {}) do
+            local a = resolveAction(m, actionId)
+            local key, spec = fireKey(m, a), triggerFor(m, a)
+            if spec then keyclaims.decide(key, keyclaims.rivals(key, spec), take == true) end
+        end
+    else
+        unbindFeature(m)
+    end
+    keyclaims.settle()
 end
 
--- Does `spec` collide with the trigger of any other ENABLED action (across all
--- features, and across sibling actions of the same feature)? Only hotkey/chord
--- triggers can conflict (many actions may legitimately share a schedule or
--- system event); chords sharing a prefix but with distinct follow keys do NOT
--- conflict -- that is the point of chords. See triggers.conflicts for the rules.
+-- ---------------------------------------------------------------------------
+-- Before a change, what the user has to decide. These only READ, so walking away
+-- from the question leaves everything as it was. Each question is
+-- { action, shortcut, wants, holds }: `wants` is asking for `shortcut`, `holds` has it.
+-- ---------------------------------------------------------------------------
+
+---@return table[]
+function registry.enableQuestions(id)
+    local out = {}
+    local m = features[id]
+    if not m or registry.isEnabled(id) then return json.asArray(out) end
+    for _, a in ipairs(m.actions) do
+        local key, spec = fireKey(m, a), triggerFor(m, a)
+        -- Already answered once (they shared this key before): nothing to ask again.
+        if spec and not keyclaims.decided(key, keyclaims.rivals(key, spec)) then
+            local q = keyclaims.question(key, spec, view.keyOwner(m, a))
+            q.action = a.id
+            out[#out + 1] = q
+        end
+    end
+    return json.asArray(out)
+end
+
+-- For setTrigger, or for clearTrigger with `spec` nil. `off` = the asking feature is
+-- switched off, so a key it is given changes hands only once it is on.
+---@return table|nil
+function registry.rebindQuestion(id, actionId, spec)
+    local m = features[id]
+    if not m then return nil end
+    local a = resolveAction(m, actionId)
+    local q = keyclaims.question(fireKey(m, a), spec or a.defaultTrigger, view.keyOwner(m, a))
+    if q then q.off = not registry.isEnabled(id) end
+    return q
+end
+
+---@return table[]
+function registry.swapQuestions(idA, actA, idB, actB)
+    local out = {}
+    local mA, mB = features[idA], features[idB]
+    if not (mA and mB) then return json.asArray(out) end
+    local aA, aB = resolveAction(mA, actA), resolveAction(mB, actB)
+    local keyA, keyB = fireKey(mA, aA), fireKey(mB, aB)
+    out[#out + 1] = keyclaims.question(keyA, triggerFor(mB, aB), view.keyOwner(mA, aA), keyB)
+    out[#out + 1] = keyclaims.question(keyB, triggerFor(mA, aA), view.keyOwner(mB, aB), keyA)
+    return json.asArray(out)
+end
+
+-- Does `spec` collide with a shortcut that is live right now -- another action's,
+-- across all features, or a rule's? Only hotkey/chord triggers can (many actions may
+-- legitimately share a schedule or system event); chords sharing a prefix but with
+-- distinct follow keys do NOT conflict -- that is the point of chords. See
+-- triggers.conflicts for the rules, and keyclaims for who counts as live.
 -- Returns a human-readable reason string, or nil if there is no conflict.
 -- Call shapes: (id, actionId, spec) or legacy (id, spec) for sole-action features.
 function registry.triggerConflict(id, actionId, spec)
     if type(actionId) == "table" and spec == nil then
         spec, actionId = actionId, nil
     end
-    if type(spec) ~= "table" or not (spec.type == "hotkey" or spec.type == "chord") then
-        return nil
-    end
+    if type(spec) ~= "table" then return nil end
     if actionId == nil and features[id] then
         local okA, a = pcall(resolveAction, features[id], nil)
         if okA then actionId = a.id end
     end
-    for _, m in ipairs(registry.all()) do
-        if registry.isEnabled(m.id) then
-            for _, a in ipairs(m.actions) do
-                if not (m.id == id and a.id == actionId) then
-                    local other = triggerFor(m, a)
-                    if other and triggers.conflicts(spec, other) then
-                        local who = m.name
-                        if #m.actions > 1 then who = who .. ": " .. a.label end
-                        -- Name WHY it clashes (and, for the common case, the fix)
-                        -- rather than a flat "already bound": a plain hotkey on a
-                        -- chord's prefix just needs a follow key to coexist.
-                        if spec.type == "hotkey" and other.type == "chord" then
-                            return "this combo is the chord prefix for '" .. who
-                                .. "' -- add a follow key to make it a chord"
-                        elseif spec.type == "chord" and other.type == "hotkey" then
-                            return "the chord prefix is already the hotkey for '" .. who .. "'"
-                        elseif spec.type == "chord" and other.type == "chord" then
-                            return "chord clashes with '" .. who
-                                .. "' (same prefix, overlapping follow keys)"
-                        end
-                        return "shortcut already bound to '" .. who .. "'"
-                    end
-                end
-            end
-        end
-    end
-    return nil
+    return keyclaims.conflict(id .. "." .. tostring(actionId), spec)
 end
 
--- Stop one action's live binding (if any) and forget its handle.
-local function dropActionBinding(b, actionId)
-    if not b then return end
-    local h = b.actionHandles[actionId]
-    if h then h.stop() end
-    b.actionHandles[actionId] = nil
+-- Move actions onto new triggers and store them, all or nothing. Each entry is
+-- { m, a, spec, own }; `spec` nil = no trigger. Binds first and stores second, so a key
+-- the system refuses leaves both the live shortcut and the stored one as they were.
+---@return boolean ok
+---@return string|nil reason
+local function moveActions(entries, take)
+    local moves = {}
+    for i, e in ipairs(entries) do
+        moves[i] = { key = fireKey(e.m, e.a), from = triggerFor(e.m, e.a), spec = e.spec,
+                     claim = bound[e.m.id] and e.spec and claimFor(e.m, e.a, e.spec, e.own) or nil }
+    end
+    local ok, err = keyclaims.move(moves, take)
+    if not ok then return false, "bind failed: " .. tostring(err) end
+    for _, e in ipairs(entries) do
+        adapter.setSetting(triggerKey(e.m.id, e.a.id), e.own and e.spec and triggers.encode(e.spec) or nil)
+        if e.a.id == "main" then
+            adapter.setSetting("hammerdeck.trigger." .. e.m.id, nil)   -- retire the legacy key
+        end
+    end
+    return true
 end
 
 -- Rebind one action to a new trigger spec -- the core "any trigger can fire any
@@ -935,8 +1000,9 @@ end
 -- another enabled action, persists the override (encoded, per action), and
 -- live-rebinds JUST that action (a running service and sibling actions are not
 -- disturbed). Returns true on success, or (false, reason) on refusal.
--- Call shapes: setTrigger(id, actionId, spec) or legacy setTrigger(id, spec).
-function registry.setTrigger(id, actionId, spec)
+-- `take` = the user was asked and gave it the key; without it a taken key is refused.
+-- Call shapes: setTrigger(id, actionId, spec, take) or legacy setTrigger(id, spec).
+function registry.setTrigger(id, actionId, spec, take)
     if type(actionId) == "table" and spec == nil then
         spec, actionId = actionId, nil
     end
@@ -954,55 +1020,38 @@ function registry.setTrigger(id, actionId, spec)
             "it accepts only hotkey/chord triggers"
     end
 
-    local conflict = registry.triggerConflict(id, a.id, spec)
+    local conflict = not take and keyclaims.conflict(fireKey(m, a), spec)
     if conflict then return false, conflict end
-
-    local b = bound[id]
-    dropActionBinding(b, a.id)
-    adapter.setSetting(triggerKey(id, a.id), triggers.encode(spec))
-    if a.id == "main" then
-        adapter.setSetting("hammerdeck.trigger." .. id, nil)   -- retire the legacy key
-    end
-    if b then
-        local okBind, err = pcall(bindAction, b, m, a, spec)
-        if not okBind then return false, "bind failed: " .. tostring(err) end
-    end
-    return true
+    return moveActions({ { m = m, a = a, spec = spec, own = true } }, take)
 end
 
 -- Drop one action's user override, reverting it to its declared default
 -- trigger (which may be none -- the action then waits for a manual bind).
--- Call shapes: clearTrigger(id, actionId) or legacy clearTrigger(id).
-function registry.clearTrigger(id, actionId)
+-- `take` as in setTrigger: a default someone else is using now is refused without it.
+-- Call shapes: clearTrigger(id, actionId, take) or legacy clearTrigger(id).
+function registry.clearTrigger(id, actionId, take)
     local m = features[id]
     assert(m, "no such feature: " .. id)
     local a = resolveAction(m, actionId)
-    local b = bound[id]
-    dropActionBinding(b, a.id)
-    adapter.setSetting(triggerKey(id, a.id), nil)
-    if a.id == "main" then
-        adapter.setSetting("hammerdeck.trigger." .. id, nil)
-    end
-    if b and a.defaultTrigger then
-        bindAction(b, m, a, a.defaultTrigger)
-    end
-    return true
+    local conflict = not take and a.defaultTrigger
+        and keyclaims.conflict(fireKey(m, a), a.defaultTrigger)
+    if conflict then return false, conflict end
+    return moveActions({ { m = m, a = a, spec = a.defaultTrigger, own = false } }, take)
 end
 
 -- Swap the triggers of two actions (the Shortcut Map's drag-one-row-onto-
--- another gesture): A takes B's current trigger and B takes A's. The COMBO SET is
--- safe by construction -- swapping leaves it unchanged, so no new third-party
--- conflict can arise, and the mutual A<->B "conflict" is the whole point, so it
--- bypasses triggerConflict. Both bindings are dropped before either is
--- re-registered, so the same combo is never live twice (which Carbon would
--- reject). Persists both as overrides and live-rebinds whichever feature is
--- enabled.
+-- another gesture): A takes B's current trigger and B takes A's. A and B never
+-- contend with each other here -- trading is the whole point -- but a third claim can:
+-- one side may be OFF, and an off feature's key can already be somebody else's. That
+-- is refused unless `take` (see setTrigger). Both bindings are dropped before either is
+-- re-registered, so the same combo is never live twice (which Carbon would reject).
+-- Persists both as overrides and live-rebinds whichever feature is enabled.
 --
 -- The AUTOMATABLE policy is a separate question and is checked below: "the set is
 -- unchanged" says nothing about whether each spec is legal on its new action.
 -- Returns true, or false + reason (no-op returning true when A and B are the
 -- same action).
-function registry.swapTriggers(idA, actA, idB, actB)
+function registry.swapTriggers(idA, actA, idB, actB, take)
     local mA = features[idA]; assert(mA, "no such feature: " .. tostring(idA))
     local mB = features[idB]; assert(mB, "no such feature: " .. tostring(idB))
     local aA = resolveAction(mA, actA)
@@ -1012,8 +1061,7 @@ function registry.swapTriggers(idA, actA, idB, actB)
     local specA = triggerFor(mA, aA)
     local specB = triggerFor(mB, aB)
 
-    -- The combo SET is safe by construction (see the header) -- the AUTOMATABLE
-    -- policy is not, and it is the one `setTrigger` enforces on every other path.
+    -- The AUTOMATABLE policy is the one `setTrigger` enforces on every other path.
     -- An automated spec landing on a context-dependent action is refused at LOAD,
     -- so that action silently falls back to its DEFAULT trigger: the very combo
     -- the other side has just taken. One press then fires both, and the schedule
@@ -1025,37 +1073,20 @@ function registry.swapTriggers(idA, actA, idB, actB)
         return "action '" .. a.id .. "' is not automatable; it cannot take the "
             .. tostring(spec.type) .. " trigger from '" .. fromId .. "'"
     end
+    local function third(m, a, spec, other)
+        return spec and not take and keyclaims.conflict(fireKey(m, a), spec, other) or nil
+    end
     local why = refusal(aA, specB, aB.id) or refusal(aB, specA, aA.id)
+        or third(mA, aA, specB, fireKey(mB, aB)) or third(mB, aB, specA, fireKey(mA, aA))
     if why then
-        -- Logged as well as returned: the Swift caller discards the result, so
-        -- without a line the refusal would be invisible on the path that has it.
         adapter.log("swapTriggers refused: " .. why)
         return false, why
     end
 
-    -- Drop both live bindings and write the swapped overrides (encode, or clear
-    -- when the other side had no trigger at all).
-    local function place(m, a, spec)
-        dropActionBinding(bound[m.id], a.id)
-        adapter.setSetting(triggerKey(m.id, a.id), spec and triggers.encode(spec) or nil)
-        if a.id == "main" then adapter.setSetting("hammerdeck.trigger." .. m.id, nil) end
-    end
-    place(mA, aA, specB)
-    place(mB, aB, specA)
-
-    -- Re-register each (now both target combos are free). Quarantined: a failed
-    -- rebind is logged, not fatal.
-    local function rebind(m, a)
-        local b = bound[m.id]
-        if not b then return end
-        local spec = triggerFor(m, a)
-        if not spec then return end
-        local ok, err = pcall(bindAction, b, m, a, spec)
-        if not ok then adapter.log(m.id .. "." .. a.id .. ": swap rebind failed: " .. tostring(err)) end
-    end
-    rebind(mA, aA)
-    rebind(mB, aB)
-    return true
+    return moveActions({
+        { m = mA, a = aA, spec = specB or aA.defaultTrigger, own = specB ~= nil },
+        { m = mB, a = aB, spec = specA or aB.defaultTrigger, own = specA ~= nil },
+    }, take)
 end
 
 -- Run one action of an ENABLED feature on demand (the menubar's quick
@@ -1187,6 +1218,7 @@ function registry.startAll()
     for _, m in ipairs(registry.all()) do
         if registry.isEnabled(m.id) then bindFeature(m) end
     end
+    keyclaims.settle()
 end
 
 -- Tear everything down (config reload / shutdown).
@@ -1242,7 +1274,9 @@ window_ops.configure({
         local m = features["window_rewind"]
         if not m or not registry.isEnabled("window_rewind") then return nil end
         for _, a in ipairs(m.actions or {}) do
-            if a.id == "undo" then return triggers.glyph(triggerFor(m, a)) end
+            if a.id == "undo" then
+                return not keyclaims.waiting(fireKey(m, a)) and triggers.glyph(triggerFor(m, a)) or nil
+            end
         end
         return nil
     end,
@@ -1259,6 +1293,7 @@ view.configure({
     storedTrigger = function(m, a) return storedTrigger(m, a) end,
     startFailures = function() return startFailures end,
     loadFailures  = function() return loadFailures end,
+    waiting       = function(m, a) return keyclaims.waiting(fireKey(m, a)) end,
 })
 
 return registry

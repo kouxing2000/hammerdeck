@@ -29,7 +29,7 @@ end
 ---@return string|nil
 function urls.getDomain(url)
     if not url or url:sub(1, 4) ~= "http" then return nil end
-    local authority = (url .. "/"):match("://(.-)/")
+    local authority = url:match("://([^/?#]*)")
     if not authority then return nil end
     local host = authority:match("@(.*)$") or authority   -- drop user:pass@
     host = host:match("^([^:]*)") or ""                   -- drop :port

@@ -61,7 +61,7 @@ only through the seam, never `native.*`.
 **`app/platform/lua/` tiers** (the dir is FLAT; this is the layering `ls` does
 not show): **SEAM** = `adapter.lua` (the only file here that reaches `native.*`).
 **CORE / stateful** = `ctx`, `registry`, `registry_view`, `triggers`, `manifest`,
-`modal`, `window_ops`, `window_history`, `feature_stats` (hold state + lifecycle;
+`modal`, `keyclaims`, `window_ops`, `window_history`, `feature_stats` (hold state + lifecycle;
 features never `require` them). `registry_view` is the registry's read model -- stateless
 itself, but registry-injected and firmly off the feature allowlist. `window_ops` owns the live focused-window move +
 "pointer-follows-window" policy (`ctx.window.setFrame` delegates to it); the
@@ -176,6 +176,21 @@ onto `platform.windows`, which the `window_*` features ride.
   automatable action, and the registry seam refuses such a spec on rebind (and
   silently ignores a stale stored one on load -- falling back to the default).
   State-changers that need no context (refresh wallpaper, toggle a setting) opt in.
+- **app/platform/lua/keyclaims.lua** -- who gets a shortcut two things want. Every
+  action and rule binds through it: the holder keeps the key, a newcomer WAITS (still
+  on, bound the moment the key is free), and a choice the user made beats both. Two
+  things are stored. WHO HAS WHICH KEY: a launch gives each key back to whoever had it,
+  so settle claims in one `batch` -- settling with half of them in forgets the other
+  half's. And the user's ANSWERS: one lasts while both sides want that key, through off
+  and on; a side that moves to another key or is deleted ends it, so whatever changes a
+  trigger or deletes a claim goes through `keyclaims.move` or `forget`.
+  Changing a key, or switching something on, from the UI ASKS first
+  (`KeyAsk.swift`, fed by `registry.enableQuestions` / `rebindQuestion` /
+  `swapQuestions` and `rules.keyQuestion`, which only read). Launch, reload, bulk
+  enable and MCP have nobody to ask, so the newcomer waits and its row says so (MCP's
+  `set_enabled` also returns a `warning`). The Windows host never asks: its tray
+  reports the wait (`FeatureRow.Unusable`).
+  A surface that shows a shortcut as something to press uses `ActionInfo.liveTrigger`.
 - **app/platform/lua/modal.lua** -- modal hotkey groups (enter a keyboard mode:
   bare-key hotkeys live until Escape/exit; banner legend). Pure Lua over
   adapter primitives; reach it via ctx.modal().

@@ -204,6 +204,12 @@ struct ActionInfo: Identifiable {
     // inline shortcut), so the detail view hides it from the generic per-action
     // trigger sections -- otherwise it appears twice.
     let dynamic: Bool
+    // Set while the feature is on but this shortcut is not: something else has its key.
+    let waiting: KeyWait?
+
+    /// The trigger that works right now. What a surface telling the user "press this"
+    /// shows; `trigger` is what the action asks for, live or not.
+    var liveTrigger: TriggerSpec? { waiting == nil ? trigger : nil }
 
     init?(_ dict: [String: Any]) {
         guard let id = dict["id"] as? String else { return nil }
@@ -218,6 +224,7 @@ struct ActionInfo: Identifiable {
         self.automatable = dict.bool("automatable")
         self.icon = (dict["icon"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         self.dynamic = dict.bool("dynamic")
+        self.waiting = KeyWait(dict["waiting"] as? [String: Any])
     }
 }
 
@@ -306,6 +313,9 @@ struct FeatureInfo: Identifiable {
     let failed: Bool            // load or start error -- the feature is broken
     let errorMessage: String
     let actions: [ActionInfo]   // one trigger editor per entry; empty for pure services
+    /// The first of its shortcuts that is waiting for a key, for a surface with one line
+    /// per feature: a feature that lost its only key must not list it as working.
+    var waiting: KeyWait? { actions.lazy.compactMap(\.waiting).first }
     let schedule: [ScheduleEntry]   // self-reported internal schedule (Timeline); may be empty
     let page: PageInfo?         // a contributed native Homepage page, if declared
     // Which Gallery preview animation stands in for this feature, declared in
@@ -395,6 +405,8 @@ struct RuleInfo: Identifiable {
     // switch it off -- autoDisabledReason (localized) says so while it is off.
     let risk: String?
     let autoDisabledReason: String
+    // Set while the rule is on but does not fire: something else has its hotkey.
+    let waiting: KeyWait?
 
     init?(_ dict: [String: Any]) {
         guard let id = dict["id"] as? String else { return nil }
@@ -416,6 +428,7 @@ struct RuleInfo: Identifiable {
         self.lastFiredOk = dict.bool("lastFiredOk", true)
         self.risk = dict.strOpt("risk")
         self.autoDisabledReason = dict.str("autoDisabledReason")
+        self.waiting = KeyWait(dict["waiting"] as? [String: Any])
     }
 }
 

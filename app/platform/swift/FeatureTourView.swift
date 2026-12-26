@@ -126,7 +126,7 @@ struct FeatureTourView: View {
                 contextBadge(FeatureContext(f.context))
                 HStack(spacing: 8) {
                     if !f.actions.isEmpty {
-                        let glyph = shortcutGlyph(f.actions.first?.trigger)
+                        let glyph = shortcutGlyph(f.actions.first?.liveTrigger)
                         if !glyph.isEmpty {
                             ShortcutPill(glyph: glyph)
                         }

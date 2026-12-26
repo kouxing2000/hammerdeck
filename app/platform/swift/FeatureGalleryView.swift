@@ -235,7 +235,7 @@ private struct FeatureCard: View {
     /// The card's primary shortcut glyph: the first action's trigger. Empty for
     /// pure services (shown as "always on" instead).
     private var primaryGlyph: String {
-        shortcutGlyph(feature.actions.first?.trigger)
+        shortcutGlyph(feature.actions.first?.liveTrigger)
     }
 
     private var kindBadge: String {

@@ -477,6 +477,8 @@ local CANON_MOD = hotkeys.CANON_MOD
 -- Folding happens HERE and deliberately not in `encode`: what the user stored
 -- stays byte-for-byte what they stored, while "what contends for a physical key"
 -- is asked as its own question.
+-- Key names the seam maps to one key code (HotkeyCenter.keyCodes).
+local CANON_KEY = { enter = "return", backspace = "delete", esc = "escape" }
 local function combo(spec)
     local mods = {}
     for _, m in ipairs(spec.mods or {}) do
@@ -484,7 +486,8 @@ local function combo(spec)
         mods[#mods + 1] = CANON_MOD[c] or c
     end
     table.sort(mods)
-    return table.concat(mods, ",") .. "|" .. tostring(spec.key):lower()
+    local key = tostring(spec.key):lower()
+    return table.concat(mods, ",") .. "|" .. (CANON_KEY[key] or key)
 end
 
 -- Is sequence `a` equal to, or a prefix of, sequence `b`?

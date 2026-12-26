@@ -70,6 +70,8 @@ final class TestHost {
             .deletingLastPathComponent().appendingPathComponent("Hammerdeck").path
         try! bootLua(lua, luaDir: TestHost.repoRoot + "/app")
         store = SettingsStore(lua: lua)
+        // The real popup is modal: one unexpected question would hang the whole run.
+        store.askKey = { _ in .cancel }
     }
 
     static var repoRoot: String {

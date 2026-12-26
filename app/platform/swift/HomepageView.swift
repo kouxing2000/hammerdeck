@@ -393,7 +393,7 @@ struct DashboardView: View {
         guard let f = features.first(where: { $0.id == demoFeatureId }),
               f.enabled, !f.failed,
               let a = f.actions.first(where: { $0.id == demoActionId }),
-              let t = a.trigger, t.type == "hotkey" || t.type == "chord"
+              let t = a.liveTrigger, t.type == "hotkey" || t.type == "chord"
         else { return nil }
         let glyph = shortcutGlyph(t)
         return glyph.isEmpty ? nil : (f.name, glyph)
@@ -468,7 +468,7 @@ struct DashboardView: View {
             Label(Strings.t("home.always_on", default: "always on"), systemImage: "infinity")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
-            let glyph = shortcutGlyph(f.actions.first?.trigger)
+            let glyph = shortcutGlyph(f.actions.first?.liveTrigger)
             if glyph.isEmpty {
                 Text(Strings.t("home.no_shortcut_bound", default: "no shortcut bound")).font(.caption).foregroundStyle(.secondary)
             } else {

@@ -74,7 +74,9 @@ local function start(ctx)
         -- The stored file is the untrusted side here: it was written by an
         -- earlier run, under whatever cap was set then.
         local cap = ctx.opt("historySize")
+        local over = #st.history > cap
         while #st.history > cap do table.remove(st.history) end
+        if over then save() end   -- the dropped entries leave the disk too
     end
 
     -- Record `text`: dedup moves an existing entry to the front; cap size.

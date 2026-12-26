@@ -141,10 +141,8 @@ return {
         ok(cap ~= nil and cap.icon == nil, "with no icon, since neither feature owns the cap")
         ok(cap ~= nil and cap.failed ~= true, "and stays live -- arming offers both")
 
-        -- (b) Add a PLAIN HOTKEY on the same cap. Now two different bindings
-        --     claim one physical key, at most one can win at the OS level, and
-        --     no single cap can honestly say which. It must go inert rather
-        --     than silently representing one member.
+        -- (b) Add a PLAIN HOTKEY on the same cap. It waits for the key, so the cap
+        --     still belongs to the chords, and still works.
         package.loaded["features._sharedC"] = {
             api = 1, id = "shared_c", name = "Shared C", icon = "c.circle",
             actions = { { id = "go", label = "Charlie",
@@ -153,6 +151,24 @@ return {
                           run = function() end } },
         }
         registry.load("features._sharedC"); registry.setEnabled("shared_c", true)
+
+        cap = capFor("k")
+        ok(cap ~= nil and cap.chord == true and cap.failed ~= true and cap.label == "2 actions",
+            "a shortcut waiting for its key takes nothing from the cap's live holders")
+
+        -- (c) A feature that never STARTED is on the board too, with a key nobody could
+        --     settle. Now two different bindings claim one physical key and no single cap
+        --     can honestly say which. It must go inert rather than silently representing
+        --     one member.
+        package.loaded["features._sharedD"] = {
+            api = 1, id = "shared_d", name = "Shared D", icon = "d.circle",
+            start = function() error("boom in start") end,
+            actions = { { id = "go", label = "Delta",
+                          defaultTrigger = { type = "hotkey",
+                                             mods = { "cmd", "alt", "ctrl" }, key = "k" },
+                          run = function() end } },
+        }
+        registry.load("features._sharedD"); registry.setEnabled("shared_d", true)
 
         cap = capFor("k")
         ok(cap ~= nil and cap.failed == true,
@@ -176,6 +192,7 @@ return {
         registry.setEnabled("shared_a", false)
         registry.setEnabled("shared_b", false)
         registry.setEnabled("shared_c", false)
+        registry.setEnabled("shared_d", false)
         end
 
         -- A feature whose start THREW keeps its enabled flag (registry's

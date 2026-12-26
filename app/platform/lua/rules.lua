@@ -31,6 +31,7 @@ local signals  = require("platform.signals")
 -- requires nothing from here (only hammerdeck.lua requires rules), so this
 -- cannot close a cycle.
 local registry = require("platform.registry")
+local keyclaims = require("platform.keyclaims")
 local adapter  = require("platform.adapter")
 local json     = require("platform.json")
 local windows  = require("platform.windows")
@@ -39,7 +40,10 @@ local i18n     = require("platform.i18n")
 local rules = {}
 
 local specs = {}   -- id -> spec
-local live  = {}   -- id -> handle (.stop()), only for ENABLED + bound rules
+local claimed = {} -- set of ids whose trigger is claimed (keyclaims binds it): the ENABLED rules
+
+-- A rule's name in keyclaims, where it competes for a shortcut with the features'.
+local function ruleKey(id) return "rule:" .. id end
 -- Per-rule fire history (in-memory, this session): id -> { at, via, ok }. Surfaced
 -- as the list's "fired 3m ago" / "not fired yet" status so a rule that's silently
 -- never firing is visible at a glance. Reset on load (a fresh boot/reload).
@@ -398,7 +402,7 @@ local function trip(id, spec, risk)
     spec.autoDisabledAt = adapter.now()
     recentFires[id] = nil
     save()
-    if live[id] then live[id].stop(); live[id] = nil end
+    keyclaims.drop(ruleKey(id)); claimed[id] = nil
     adapter.log("rule '" .. id .. "' TURNED OFF by the breaker: " .. BREAKER_LIMIT
         .. " fires within " .. BREAKER_WINDOW .. "s on a " .. risk
         .. " effect -- this fire's effect was not run")
@@ -505,7 +509,8 @@ local paused = false
 ---@param on boolean
 function rules.setPaused(on)
     paused = (on == true)
-    if paused then rules.stopAll() end
+    keyclaims.freezeOwners(paused)
+    if paused then rules.stopAll(); keyclaims.settle() end
 end
 
 ---@return boolean
@@ -519,32 +524,36 @@ function rules.enterSafeMode()
             .. "Hammerdeck restarts. Fix or turn off the rule in Settings > Rules."))
 end
 
---- Bind every ENABLED rule that is not already live. A bind throw is quarantined
---- per-rule, not fatal to the rest. A no-op while paused (safe mode).
+local function keyOwner(spec)
+    return i18n.format("keys.rule", 'Rule "%s"', ruleDisplayName(spec, spec.id))
+end
+
+--- Claim the trigger of every ENABLED rule that has not claimed it yet, and bind what
+--- can be bound (see keyclaims). A bind throw is contained per rule, not fatal to the
+--- rest. A no-op while paused (safe mode).
 function rules.startAll()
     if paused then
         adapter.log("rules: safe mode -- " .. rules.count() .. " rule(s) loaded, none bound")
         return
     end
     for id, spec in pairs(specs) do
-        if isEnabled(spec) and not live[id] then
-            local ok, handle = pcall(bindOne, id, spec)
-            if ok then
-                live[id] = handle
-                adapter.log("rule '" .. id .. "' bound (" .. spec.on.type .. ")")
-            else
-                adapter.log("rule '" .. id .. "' bind FAILED: " .. tostring(handle))
-            end
+        if isEnabled(spec) and not claimed[id] then
+            claimed[id] = true
+            keyclaims.put(ruleKey(id), {
+                spec = spec.on, own = true,
+                name = function() return keyOwner(spec) end,
+                bind = function() return bindOne(id, spec) end,
+            })
         end
     end
+    keyclaims.settle()
 end
 
---- Stop every live rule binding. Idempotent.
+--- Unbind every rule and withdraw its claim. Idempotent. Hands no key on: every caller
+--- goes on to settle, or is tearing down.
 function rules.stopAll()
-    for id, handle in pairs(live) do
-        if handle and handle.stop then handle.stop() end
-        live[id] = nil
-    end
+    for id in pairs(claimed) do keyclaims.drop(ruleKey(id)) end
+    claimed = {}
 end
 
 -- Persist the current set (id-sorted) to the settings store, and re-bind. A full
@@ -576,11 +585,16 @@ end
 ---@return integer
 function rules.loadFromSettings()
     local raw = adapter.getSetting(RULES_SETTING, nil)
-    if type(raw) ~= "string" or #raw == 0 then return 0 end
+    -- An empty list, not an early return: a reload must also stop the rules it had.
+    if type(raw) ~= "string" or #raw == 0 then return rules.load({}) end
     local data, err = json.decode(raw)
-    if type(data) ~= "table" then
-        adapter.log("rules config is not valid JSON: " .. tostring(err))
-        return 0
+    if type(data) ~= "table" or (#data == 0 and next(data) ~= nil) then
+        -- The next edit writes a fresh list over this setting, so keep the original.
+        adapter.setSetting(RULES_SETTING .. ".damaged", raw)
+        adapter.log("rules config is unreadable, kept as " .. RULES_SETTING .. ".damaged: " .. tostring(err))
+        tell(i18n.t("rules.damagedTitle", "Automation rules could not be read"),
+            i18n.t("rules.damagedBody", "None are running. The saved copy was kept, so it can still be repaired."))
+        return rules.load({})
     end
     return rules.load(data)
 end
@@ -588,16 +602,42 @@ end
 -- The lowest unused "ruleN" id (so generated ids stay stable + collision-free).
 local function freshId()
     local n = 1
-    while specs["rule" .. n] or parkedIndex("rule" .. n) do n = n + 1 end
+    while specs["rule" .. n] or parkedIndex("rule" .. n) or keyclaims.answered(ruleKey("rule" .. n)) do
+        n = n + 1
+    end
     return "rule" .. n
 end
 
+-- Who a rule about to be stored would have to displace, unless that was settled before:
+-- an edit that keeps the same key does not reopen the question.
+---@return string[]
+local function contest(spec)
+    if not isEnabled(spec) then return {} end
+    local key = ruleKey(spec.id)
+    local rivals = keyclaims.rivals(key, spec.on)
+    local prev = specs[spec.id]
+    if prev and triggers.conflicts(prev.on, spec.on) and keyclaims.decided(key, rivals) then
+        return {}
+    end
+    return rivals
+end
+
+-- Record the answer for a rule being stored. One that moved to another key starts clean.
+local function settleContest(spec, rivals, takes)
+    local prev = specs[spec.id]
+    if prev and not triggers.conflicts(prev.on, spec.on) then keyclaims.forget(ruleKey(spec.id)) end
+    if takes ~= nil then keyclaims.decide(ruleKey(spec.id), rivals, takes) end
+end
+
 --- Add a rule (the UI "Add" action). Assigns an id if absent, validates, then
---- persists + binds. Returns (true, id) or (false, reason).
+--- persists + binds. Returns (true, id) or (false, reason). `takes` answers
+--- rules.keyQuestion: true = this rule gets the key, false = its holder keeps it and
+--- the rule waits. Without an answer a taken key is refused.
 ---@param spec table
+---@param takes boolean|nil
 ---@return boolean ok
 ---@return string reason_or_id
-function rules.add(spec)
+function rules.add(spec, takes)
     if type(spec) ~= "table" then return false, "rule must be a table" end
     if spec.id == nil then spec.id = freshId() end
     local okV, err = pcall(rules.validate, spec)
@@ -605,6 +645,11 @@ function rules.add(spec)
     if specs[spec.id] or parkedIndex(spec.id) then
         return false, "duplicate rule id: " .. spec.id
     end
+    local rivals = contest(spec)
+    if #rivals > 0 and takes == nil then
+        return false, keyclaims.conflict(ruleKey(spec.id), spec.on) or "shortcut in use"
+    end
+    settleContest(spec, rivals, takes)
     specs[spec.id] = spec
     save(); restart()
     return true, spec.id
@@ -612,12 +657,13 @@ end
 
 --- Add a rule from a JSON string (the host builds the spec, passes JSON).
 ---@param str string
+---@param takes boolean|nil see rules.add
 ---@return boolean ok
 ---@return string reason_or_id
-function rules.addJSON(str)
+function rules.addJSON(str, takes)
     local data, err = json.decode(tostring(str))
     if type(data) ~= "table" then return false, "invalid JSON: " .. tostring(err) end
-    return rules.add(data)
+    return rules.add(data, takes)
 end
 
 --- Remove a rule by id. Returns (true) or (false, reason).
@@ -631,13 +677,16 @@ function rules.remove(id)
     -- this `specs` hit answered first, and the live rule was deleted instead.
     if specs[id] then
         specs[id] = nil
+        keyclaims.forget(ruleKey(id))
         save(); restart()
         return true
     end
     -- a parked (unavailable) rule: drop it too -- no rebind needed (it was never bound)
     local pi = parkedIndex(id)
     if pi then
-        table.remove(parked, pi)
+        local own = table.remove(parked, pi).spec.id
+        -- A copy shares its id with a rule that runs, and the answers are that one's.
+        if not specs[own] then keyclaims.forget(ruleKey(own)) end
         save()
         return true
     end
@@ -645,10 +694,12 @@ function rules.remove(id)
 end
 
 --- Toggle a rule on/off (kept in the set either way). Returns (true) or (false, reason).
-function rules.setEnabled(id, on)
+--- `takes` as in rules.add; without an answer a rule whose key is taken waits for it.
+function rules.setEnabled(id, on, takes)
     local spec = specs[id]
     if not spec then return false, "no such rule: " .. tostring(id) end
     spec.enabled = (on == true)
+    settleContest(spec, contest(spec), takes)
     -- Turning a rule back on is the user overruling the breaker: the reason goes,
     -- and the window starts empty rather than one fire short of tripping again.
     if spec.enabled then spec.autoDisabledAt = nil; recentFires[id] = nil end
@@ -662,9 +713,10 @@ end
 --- Returns (true) or (false, reason).
 ---@param id string
 ---@param spec table
+---@param takes boolean|nil see rules.add
 ---@return boolean ok
 ---@return string|nil reason
-function rules.update(id, spec)
+function rules.update(id, spec, takes)
     local pi = parkedIndex(id)
     if not specs[id] and not pi then return false, "no such rule: " .. tostring(id) end
     if type(spec) ~= "table" then return false, "rule must be a table" end
@@ -701,6 +753,9 @@ function rules.update(id, spec)
     end
     local okV, err = pcall(rules.validate, spec)
     if not okV then return false, tostring(err) end
+    local rivals = contest(spec)
+    if #rivals > 0 and takes == nil then return false, keyclaims.conflict(ruleKey(id), spec.on) end
+    settleContest(spec, rivals, takes)
     if pi then table.remove(parked, pi) end   -- the edit fixed it: un-park into the live set
     lastFire[id] = nil                         -- behavior changed: the old fire no longer applies
     fireFailures[id] = nil                      -- ...so does its failure streak
@@ -716,12 +771,35 @@ end
 --- Update a rule from a JSON spec string (the host builds the spec, passes JSON).
 ---@param id string
 ---@param str string
+---@param takes boolean|nil see rules.add
 ---@return boolean ok
 ---@return string|nil reason
-function rules.updateJSON(id, str)
+function rules.updateJSON(id, str, takes)
     local data, err = json.decode(tostring(str))
     if type(data) ~= "table" then return false, "invalid JSON: " .. tostring(err) end
-    return rules.update(id, data)
+    return rules.update(id, data, takes)
+end
+
+--- What to ask before saving or switching on a rule: { shortcut, wants, holds } when
+--- somebody holds its key, else nil. Only reads. `str` = the JSON about to be saved
+--- (`id` "" for a new rule); without it, the stored rule `id` as if it were on.
+---@param id string
+---@param str string|nil
+---@return table|nil
+function rules.keyQuestion(id, str)
+    local prev = specs[id]
+    local spec = str and json.decode(str) or nil
+    if not str and prev then
+        spec = {}
+        for k, v in pairs(prev) do spec[k] = v end
+        spec.enabled = true
+    end
+    if type(spec) ~= "table" then return nil end
+    spec.id = id ~= "" and id or spec.id or freshId()
+    -- As rules.update: an edit does not switch an OFF rule back on.
+    if spec.enabled == nil and prev and prev.enabled == false then return nil end
+    if not pcall(rules.validate, spec) or #contest(spec) == 0 then return nil end
+    return keyclaims.question(ruleKey(spec.id), spec.on, keyOwner(spec))
 end
 
 --- The canonical JSON of ONE rule's stored spec (the advanced "Edit as JSON"
@@ -770,7 +848,9 @@ end
 ---@return integer
 function rules.liveCount()
     local n = 0
-    for _ in pairs(live) do n = n + 1 end
+    for id in pairs(claimed) do
+        if keyclaims.isLive(ruleKey(id)) then n = n + 1 end
+    end
     return n
 end
 
@@ -811,6 +891,7 @@ function rules.describe()
             contextBound = effects.usesTriggerContext(spec.effect),
             -- nil for an ordinary rule; the host badges a risky one.
             risk        = effects.risk(spec.effect),
+            waiting     = keyclaims.waiting(ruleKey(spec.id)),
         }
         if not isEnabled(spec) and spec.autoDisabledAt then
             row.autoDisabledReason = autoDisabledReason()

@@ -111,13 +111,16 @@ internal sealed class HostContext : ApplicationContext
         }
         // A mistyped option (they are edited by hand) must not leave a feature off in silence.
         // Another program may have taken a shortcut since the last time.
-        var failed = _runtime.Features().Where(f => f.Error != null).ToList();
-        if (failed.Count > 0)
-            _tray.ShowBalloonTip(5000, "Hammerdeck", string.Join("\n", failed.Select(Failure)), ToolTipIcon.Error);
+        ReportProblems(_runtime.Features());
     }
 
-    internal static string Failure(FeatureRow f) => f.Reason is string reason
-        ? $"{f.Name} is not running. {reason}." : $"{f.Name} failed to start. See Open logs.";
+    private void ReportProblems(IReadOnlyList<FeatureRow> features)
+    {
+        var problems = features.SelectMany(f => f.Problems).ToList();
+        if (problems.Count > 0)
+            _tray.ShowBalloonTip(5000, "Hammerdeck", string.Join("\n", problems),
+                features.Any(f => f.Error != null) ? ToolTipIcon.Error : ToolTipIcon.Warning);
+    }
 
     private void Stop()
     {
@@ -148,9 +151,9 @@ internal sealed class HostContext : ApplicationContext
         foreach (var old in menu.DropDownItems.Cast<ToolStripItem>().ToList()) old.Dispose();
         foreach (var f in features)
         {
-            var item = new ToolStripMenuItem(f.Error == null ? f.Name : f.Name + " (failed, see Open logs)")
+            var item = new ToolStripMenuItem(f.Title)
             {
-                Checked = f.Enabled, ToolTipText = ToolTip(f),
+                Checked = f.Enabled, ToolTipText = f.ToolTip,
                 ShortcutKeyDisplayString = string.Join("  ", f.Shortcuts.Select(s => s.Keys)),
             };
             item.Click += (_, _) => toggle(f);
@@ -159,15 +162,11 @@ internal sealed class HostContext : ApplicationContext
         menu.Enabled = menu.DropDownItems.Count > 0;
     }
 
-    private static string ToolTip(FeatureRow f) => string.Join("\n", new[] { f.Reason is string reason ? reason + "." : null, f.Description }
-        .Concat(f.Shortcuts.Select(s => $"{s.Keys}  {s.What}")).Where(line => line != null));
-
     private void ToggleFeature(FeatureRow feature)
     {
         _runtime?.SetEnabled(feature.Id, !feature.Enabled);
         var now = _runtime?.Features().FirstOrDefault(f => f.Id == feature.Id);
-        if (now?.Error != null)
-            _tray.ShowBalloonTip(5000, "Hammerdeck", Failure(now), ToolTipIcon.Error);
+        if (now is { Problems.Count: > 0 }) ReportProblems([now]);
         // What it does at a fixed time (sleep_schedule) or on a shortcut is said when it is
         // switched on: nothing else shows it.
         else if (now is { Enabled: true } && now.Times.Concat(now.Shortcuts).ToList() is { Count: > 0 } facts)

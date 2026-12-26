@@ -1109,8 +1109,10 @@ local function controllerFor(ctx)
         -- exitDeck can't stop short and strand a hotkey still hijacking ⌥N.
         st.numHotkeys = {}
         for i = 1, math.min(#group, 9) do
-            local hk = ctx.bindHotkey({ "alt" }, tostring(i), function() switchToCell(i) end)
-            if hk then st.numHotkeys[#st.numHotkeys + 1] = hk end
+            -- A taken ⌥N costs that one number, not the whole deck.
+            local okHk, hk = pcall(ctx.bindHotkey, { "alt" }, tostring(i), function() switchToCell(i) end)
+            if okHk and hk then st.numHotkeys[#st.numHotkeys + 1] = hk
+            else ctx.log("deck: ⌥" .. i .. " is taken -- that cell has no key") end
         end
         -- The container scrim pins to the DECK's screen (a picked screen, not
         -- necessarily the key one). It (and the widget below) re-anchor on

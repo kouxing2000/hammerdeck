@@ -79,6 +79,11 @@ func shortcutCombo(_ mods: Set<String>, _ key: String, placeholder: String) -> S
 struct ShortcutRecorder: View {
     @Binding var mods: Set<String>
     @Binding var key: String
+    /// Set true by the parent to start listening without a click on the button; the
+    /// recorder takes the request by setting it back.
+    var recordNow: Binding<Bool> = .constant(false)
+    /// The combo shown does not work now, as the pill of a waiting shortcut elsewhere.
+    var dimmed = false
     var placeholder: String = "Record shortcut"
     var onCapture: () -> Void = {}
 
@@ -90,6 +95,7 @@ struct ShortcutRecorder: View {
             Text(capturing ? "press keys..." : shortcutCombo(mods, key, placeholder: placeholder))
                 .foregroundStyle((capturing || (mods.isEmpty && key.isEmpty)) ? .secondary : .primary)
                 .font(.body.monospaced())
+                .opacity(dimmed && !capturing ? 0.4 : 1)
             Button {
                 capturing ? stop() : start()
             } label: {
@@ -99,7 +105,15 @@ struct ShortcutRecorder: View {
             .buttonStyle(.plain)
             .help(Strings.t("recorder.help", default: "Click, then press the shortcut (Esc cancels)"))
         }
+        .onAppear { startIfAsked() }
+        .onChange(of: recordNow.wrappedValue) { _ in startIfAsked() }
         .onDisappear { stop() }
+    }
+
+    private func startIfAsked() {
+        guard recordNow.wrappedValue else { return }
+        recordNow.wrappedValue = false
+        if !capturing { start() }
     }
 
     private func start() {

@@ -93,20 +93,33 @@ private struct Shape: Identifiable {
     var name: String { Strings.t("recipe.\(id)", default: en) }
 }
 
-/// A placement's currently-bound hotkey (empty when unbound). Carried into each
-/// row so the shortcut sits WITH the shape -- one place, not a separate screen.
-struct SnapCombo: Equatable { var mods: Set<String>; var key: String }
+/// A placement's hotkey (empty when it has none), and why it does not work if another
+/// shortcut has the key. Carried into each row so the shortcut sits WITH the shape -- one
+/// place, not a separate screen.
+struct SnapCombo: Equatable {
+    var mods: Set<String> = []
+    var key = ""
+    var waiting: KeyWait?
+
+    init(_ action: ActionInfo?) {
+        waiting = action?.waiting
+        guard let trigger = action?.trigger, trigger.type == "hotkey" else { return }
+        mods = Set(trigger.mods)
+        key = trigger.key
+    }
+}
 
 struct PlacementListEditor: View {
     let json: String
     let onChange: (String) -> Void
     let reload: () -> Void
     // The shortcut lives in the row: read the current hotkey for a placement id,
-    // and bind/replace it. `bind` returns setTrigger's refusal reason (nil on
-    // success) so a rejected combo (e.g. already bound) can be reverted, not shown
-    // as a phantom. Wired by SettingsView to the feature's preset action.
+    // and bind/replace it. `bind` returns setTrigger's refusal (nil on success) so a
+    // combo that was not bound can be reverted, not shown as a phantom. Wired to the
+    // feature's preset action by init(store:featureId:option:) below.
     let comboFor: (String) -> SnapCombo
-    let bind: (String, Set<String>, String) -> String?
+    let bind: (String, Set<String>, String) -> KeyRefusal?
+    let take: (KeyWait) -> Void
 
     @State private var rows: [PlacementRow] = []
 
@@ -203,6 +216,7 @@ struct PlacementListEditor: View {
                     row: $row,
                     combo: comboFor(id),
                     onBind: { m, k in bind(id, m, k) },
+                    onTake: take,
                     onDelete: { rows.removeAll { $0.id == id }; commit() },
                     onRename: { commit() }
                 )
@@ -401,6 +415,33 @@ struct PlacementListEditor: View {
     }
 }
 
+extension PlacementListEditor {
+    /// The editor of one feature's `placementList` option, each row on the shortcut of the
+    /// "preset_<id>" action its placement became.
+    init(store: SettingsStore, featureId: String, option: OptionInfo) {
+        self.init(
+            json: store.optionValue(featureId, option) as? String
+                ?? (option.defaultValue as? String ?? ""),
+            onChange: { store.setOptionValue(featureId, option, $0) },
+            // Adding/removing/renaming a snap changes the feature's action
+            // set/labels, which only re-derive on register -- so a commit
+            // reloads the catalog to bind the new snap's action live.
+            reload: { store.reload() },
+            comboFor: { pid in
+                SnapCombo(store.features.first { $0.id == featureId }?
+                    .actions.first { $0.id == "preset_" + pid })
+            },
+            // keyish() is the canonical "editor fields -> spec" factory (mod order +
+            // key casing), shared with the trigger editor.
+            bind: { pid, mods, key in
+                store.setTrigger(featureId, "preset_" + pid,
+                                 TriggerSpec.keyish(mods: mods, key: key, follows: ""))
+            },
+            take: { store.takeKey($0) }
+        )
+    }
+}
+
 // One saved snap in the list: the shape thumbnail, an editable name, and its
 // shortcut recorded RIGHT HERE -- no trip to a separate Shortcuts screen. Local
 // mods/key seed from the bound hotkey and re-seed if it changes externally; a
@@ -408,13 +449,15 @@ struct PlacementListEditor: View {
 private struct PlacementSnapRow: View {
     @Binding var row: PlacementRow
     let combo: SnapCombo
-    let onBind: (Set<String>, String) -> String?
+    let onBind: (Set<String>, String) -> KeyRefusal?
+    let onTake: (KeyWait) -> Void
     let onDelete: () -> Void
     let onRename: () -> Void
 
     @State private var mods: Set<String> = []
     @State private var key: String = ""
     @State private var conflict: String?
+    @State private var recordNow = false    // "Set another one" on the notice
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -425,24 +468,26 @@ private struct PlacementSnapRow: View {
                     .textFieldStyle(.plain).labelsHidden()
                     .onSubmit(onRename)
                 Spacer(minLength: 6)
-                ShortcutRecorder(mods: $mods, key: $key,
+                ShortcutRecorder(mods: $mods, key: $key, recordNow: $recordNow,
+                                 dimmed: combo.waiting != nil,
                                  placeholder: Strings.t("placement.setkey", default: "Set shortcut")) {
-                    // On refusal (e.g. the combo is already bound elsewhere) setTrigger
-                    // returns a reason and leaves the binding unchanged -- so revert the
-                    // recorder's display to the truth and surface the reason, instead of
-                    // showing a phantom shortcut that would never fire this snap.
-                    if let reason = onBind(mods, key) {
-                        mods = combo.mods; key = combo.key
-                        conflict = reason
-                    } else {
-                        conflict = nil
-                    }
+                    // When nothing was bound (the user left a contested key with its
+                    // holder, or the registry said no), revert the recorder's display to
+                    // the truth instead of showing a phantom shortcut that would never
+                    // fire this snap. Only the registry's own reason needs saying.
+                    let refusal = onBind(mods, key)
+                    if refusal != nil { mods = combo.mods; key = combo.key }
+                    if case .refused(let reason) = refusal { conflict = reason } else { conflict = nil }
                 }
                 Button(role: .destructive, action: onDelete) {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
                 .help(Strings.t("placement.remove", default: "Remove snap"))
+            }
+            if let wait = combo.waiting {
+                KeyWaitNotice(wait: wait, take: { onTake(wait) }, setAnother: { recordNow = true })
+                    .padding(.leading, 52)      // under the name
             }
             if let conflict {
                 Text(conflict).font(.caption2).foregroundStyle(.red)

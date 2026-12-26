@@ -94,7 +94,7 @@ public sealed partial class Native
         }));
     }
 
-    // The text reaches the user: as the reason why a feature could not start.
+    // The text reaches the user: as the reason why a shortcut does not work.
     private IDisposable Register(Modifiers modifiers, string name, int key, Action pressed)
     {
         try { return _platform.Keyboard.Register(modifiers, key, pressed); }
@@ -105,7 +105,9 @@ public sealed partial class Native
     }
 
     internal static string ShortcutRefused(Modifiers modifiers, string key, string why) =>
-        $"{KeyNames.Text(modifiers, key)} cannot be used: {why}";
+        ShortcutRefused(KeyNames.Text(modifiers, key), why);
+
+    internal static string ShortcutRefused(string shortcut, string why) => $"{shortcut} cannot be used: {why}";
 
     // --- key presses for the app in front -------------------------------------------------
     // They are asked for by a shortcut the user is still holding. With Ctrl or Win down every

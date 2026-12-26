@@ -273,6 +273,39 @@ final class McpServerTests: XCTestCase {
         XCTAssertTrue(enabled(), "the tool must move the SAME state Settings reads")
     }
 
+    // A feature that is on without its shortcut answers run_action and nothing the user
+    // presses, so the agent has to be told: its next words are "now press ...".
+    func testSetEnabledWarnsAboutAShortcutItDidNotGet() throws {
+        let newcomer = "password_generator", holder = "insert_datetime"
+        let store = host.store
+        func warning(enabling on: Bool) throws -> String? {
+            let (isError, value) = toolJSON("set_enabled",
+                                            args: #"{"feature_id":"\#(newcomer)","enabled":\#(on)}"#)
+            XCTAssertFalse(isError, "the feature is on; only its key is not there")
+            let result = try XCTUnwrap(value as? [String: Any])
+            XCTAssertEqual(result["enabled"] as? Bool, on)
+            return result["warning"] as? String
+        }
+        store.setEnabled(newcomer, false)
+        store.setEnabled(holder, false)
+        XCTAssertNil(store.setTrigger(holder, "main",
+                                      TriggerSpec(type: "hotkey", mods: ["ctrl", "alt", "cmd"], key: "p")))
+        defer {
+            for id in [newcomer, holder] {
+                store.setEnabled(id, false)
+                store.clearTrigger(id, "main")
+            }
+        }
+        XCTAssertNil(try warning(enabling: true), "the key is free: nothing to say")
+        XCTAssertNil(try warning(enabling: false))
+
+        store.setEnabled(holder, true)
+        let said = try XCTUnwrap(try warning(enabling: true))
+        let holderName = try XCTUnwrap(store.features.first { $0.id == holder }?.name)
+        for part in ["⌃⌥⌘P", holderName] { XCTAssertTrue(said.contains(part), said) }
+        XCTAssertNil(try warning(enabling: false), "switching it off has nothing to warn about")
+    }
+
     // set_enabled's Accessibility WARNING reads `requires` straight off the
     // describe row. The warning BRANCH cannot be asserted here -- it depends on
     // whether this machine has granted Accessibility -- so what must be pinned

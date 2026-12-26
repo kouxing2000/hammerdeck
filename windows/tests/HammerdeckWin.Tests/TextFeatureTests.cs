@@ -315,15 +315,64 @@ public sealed class TextFeatureTests : IDisposable
         Keyboard.TakenByOthers.Add((CtrlShift, 'V'));
         _rt.SetEnabled("plain_paste", true);
         var row = Row("plain_paste");
-        Assert.Equal("Ctrl+Shift+V cannot be used: another program already uses it", row.Reason);
-        Assert.Contains("another program already uses it.", HostContext.Failure(row));
-        Assert.Empty(Keyboard.Shortcuts);
-        _log.Lines.Clear();   // this one did fail
+        Assert.Null(row.Error);
+        Assert.Equal("Paste as Plain Text (a shortcut is not working)", row.Title);
+        Assert.Equal(["Paste as Plain Text: Ctrl+Shift+V cannot be used: another program already uses it."], row.Problems);
+        Assert.StartsWith("Ctrl+Shift+V cannot be used: another program already uses it.\n", row.ToolTip);
+        Assert.Equal([(Hyper, 'Y')], Keyboard.Shortcuts.Keys);   // its other shortcut works
 
         Trigger("plain_paste.main", "hotkey|cmd,ctrl|b");   // the user picks another one
+        _rt.SetEnabled("plain_paste", false);
         _rt.SetEnabled("plain_paste", true);
-        Assert.Null(Row("plain_paste").Error);
+        Assert.Empty(Row("plain_paste").Problems);
+        Assert.Equal("Paste as Plain Text", Row("plain_paste").Title);
         Assert.Contains((CtrlShift, 'B'), Keyboard.Shortcuts.Keys);
+    }
+
+    [Fact]
+    public void Every_shortcut_that_does_not_work_is_named()
+    {
+        Keyboard.TakenByOthers.Add((CtrlShift, 'V'));
+        Trigger("password_generator.main", "hotkey|cmd,ctrl,alt|y");
+        _rt.SetEnabled("password_generator", true);
+        _rt.SetEnabled("plain_paste", true);
+        var row = Row("plain_paste");
+        string[] refused = ["Ctrl+Shift+V cannot be used: another program already uses it.",
+            "Ctrl+Alt+Shift+Y cannot be used: Hammerdeck already uses it."];
+        Assert.Equal(refused.Select(why => "Paste as Plain Text: " + why), row.Problems);
+        Assert.StartsWith(string.Join("\n", refused) + "\n", row.ToolTip);
+    }
+
+    [Fact]
+    public void A_shortcut_two_features_want_is_reported_and_handed_on()
+    {
+        Trigger("insert_datetime.main", "hotkey|cmd,ctrl,alt|p");
+        _rt.SetEnabled("password_generator", true);
+        _rt.SetEnabled("insert_datetime", true);
+        Assert.Empty(Row("password_generator").Problems);
+        Assert.Equal(["Ctrl+Alt+Shift+P cannot be used: Hammerdeck already uses it"], Row("insert_datetime").Unusable);
+
+        _rt.SetEnabled("password_generator", false);
+        Assert.Empty(Row("insert_datetime").Problems);
+        Keyboard.Hit(Hyper, 'P');
+        Assert.Equal(["type 12/16/2026 03:04:05 PM"], Keyboard.Sent);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_shortcut_stays_with_its_feature_across_a_restart(bool firstRun)
+    {
+        _rt.SetEnabled("password_generator", true);
+        _rt.StopAll();
+        Trigger("insert_datetime.main", "hotkey|cmd,ctrl,alt|p");   // edited while it was not running
+        _settings.Set("hammerdeck.enabled.insert_datetime", true);
+        if (firstRun) _settings.Values.Remove("hammerdeck.enabled.usage_stats");
+
+        using var again = new HostRuntime(_platform, _scheduler, _settings, _log, new FakeWidgets(), _panels, new FakeHttp());
+        Assert.True(again.Boot(Repo.BootFile, Repo.AppDir), string.Join("\n", _log.Lines));
+        Assert.Equal(["Insert Date/Time (a shortcut is not working)"],
+            again.Features().Where(f => f.Problems.Count > 0).Select(f => f.Title));
     }
 
     [Fact]
@@ -331,7 +380,7 @@ public sealed class TextFeatureTests : IDisposable
     {
         Trigger("password_generator.main", "hotkey|cmmd,alt|p");
         _rt.SetEnabled("password_generator", true);
-        Assert.Equal("unknown modifier 'cmmd'", Row("password_generator").Reason);
+        Assert.Equal(["unknown modifier 'cmmd'"], Row("password_generator").Unusable);
         Assert.Empty(Row("password_generator").Shortcuts);
         _log.Lines.Clear();   // this one did fail
     }
@@ -358,8 +407,8 @@ public sealed class TextFeatureTests : IDisposable
         _rt.SetEnabled(first, true);
         _rt.SetEnabled(second, true);
 
-        Assert.Null(Row(first).Error);
-        Assert.NotNull(Row(second).Error);
+        Assert.Empty(Row(first).Problems);
+        Assert.Single(Row(second).Unusable);
         _log.Lines.Clear();   // the second binding did fail
 
         Keyboard.Hit(CtrlShift, 'A');

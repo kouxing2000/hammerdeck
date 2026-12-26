@@ -73,7 +73,10 @@ public sealed class BackgroundFeatureTests : IDisposable
     {
         Option("sleep_schedule", "sleepAt", "half past twelve");
         _rt.SetEnabled("sleep_schedule", true);
-        Assert.Contains("bad time string", _rt.Features().Single(f => f.Id == "sleep_schedule").Error);
+        var row = _rt.Features().Single(f => f.Id == "sleep_schedule");
+        Assert.Contains("bad time string", row.Error);
+        Assert.Equal($"{row.Name} (failed, see Open logs)", row.Title);
+        Assert.Equal([$"{row.Name} failed to start. See Open logs."], row.Problems);
         _log.Lines.Clear();   // this one did fail
     }
 

@@ -48,14 +48,17 @@ for _, feature in ipairs(registry.all()) do
     end
 end
 
--- An explicit stored choice always wins.
-for _, id in ipairs(ON_FROM_THE_START) do
-    if adapter.getSetting("hammerdeck.enabled." .. id, nil) == nil then
-        registry.setEnabled(id, true)
+-- One batch: settling the shortcuts of the first feature alone would forget which other
+-- feature had which.
+require("platform.keyclaims").batch(function()
+    -- An explicit stored choice always wins.
+    for _, id in ipairs(ON_FROM_THE_START) do
+        if adapter.getSetting("hammerdeck.enabled." .. id, nil) == nil then
+            registry.setEnabled(id, true)
+        end
     end
-end
-
-registry.startAll()
+    registry.startAll()
+end)
 
 adapter.log("[hammerdeck-win] started; features=" .. #registry.all())
 return registry
