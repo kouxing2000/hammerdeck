@@ -29,6 +29,8 @@ public class RealInputTests
         public Window() => CreateHandle(new CreateParams());
     }
 
+    private static IntPtr NewStation(string? name) => CreateWindowStation(name, 0, 0x37F /* all access */, IntPtr.Zero);
+
     private static void OnOwnClipboard(Action<WindowsClipboard> test)
     {
         Exception? failed = null;
@@ -36,7 +38,9 @@ public class RealInputTests
         var thread = new Thread(() =>
         {
             var before = GetProcessWindowStation();
-            var station = CreateWindowStation($"HammerdeckTest-{Guid.NewGuid():N}", 0, 0x37F /* all access */, IntPtr.Zero);
+            // Windows lets only administrators name one; everybody else gets the one of their logon session.
+            var station = NewStation($"HammerdeckTest-{Guid.NewGuid():N}");
+            if (station == IntPtr.Zero) station = NewStation(null);
             try
             {
                 Assert.True(station != IntPtr.Zero && SetProcessWindowStation(station), "no window station of our own");
