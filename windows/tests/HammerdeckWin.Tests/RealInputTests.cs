@@ -29,6 +29,8 @@ public class RealInputTests
         public Window() => CreateHandle(new CreateParams());
     }
 
+    private static IntPtr NewStation(string? name) => CreateWindowStation(name, 0, 0x37F /* all access */, IntPtr.Zero);
+
     private static void OnOwnClipboard(Action<WindowsClipboard> test)
     {
         Exception? failed = null;
@@ -36,7 +38,9 @@ public class RealInputTests
         var thread = new Thread(() =>
         {
             var before = GetProcessWindowStation();
-            var station = CreateWindowStation($"HammerdeckTest-{Guid.NewGuid():N}", 0, 0x37F /* all access */, IntPtr.Zero);
+            // Windows lets only administrators name one; everybody else gets the one of their logon session.
+            var station = NewStation($"HammerdeckTest-{Guid.NewGuid():N}");
+            if (station == IntPtr.Zero) station = NewStation(null);
             try
             {
                 Assert.True(station != IntPtr.Zero && SetProcessWindowStation(station), "no window station of our own");
@@ -228,6 +232,36 @@ public class RealInputTests
         Application.DoEvents();
         inbox.DestroyHandle();
         Assert.Equal([(CapsHook.WM_CAPS_KEY, 0x83, 0), (CapsHook.WM_CAPS_KEY, 0x83, 1), (CapsHook.WM_CAPS_LOCK, 0, 0)], inbox.Got);
+    }
+
+    // The same for the hook that records a new shortcut.
+    [Fact]
+    public void The_recorder_keeps_the_keys_and_tells_later()
+    {
+        var scheduler = new ManualScheduler();
+        var got = new List<string>();
+        var recorder = new ShortcutRecorder(scheduler, () => false,
+            (held, key) => got.Add($"{held} {key:X}"), (held, key) => got.Add($"done {held} {key:X}"));
+        const uint up = Win32.LLKHF_UP;
+        bool Taken(uint key, uint flags)
+        {
+            var data = Marshal.AllocHGlobal(Marshal.SizeOf<Win32.KBDLLHOOKSTRUCT>());
+            Marshal.StructureToPtr(new Win32.KBDLLHOOKSTRUCT { vkCode = key, flags = flags }, data, false);
+            try { return recorder.OnKey(0, 0, data) != 0; }
+            finally { Marshal.FreeHGlobal(data); }
+        }
+        using (recorder)
+        {
+            Assert.True(Taken(0xA4, 0) && Taken(0x83, 0) && Taken(0x83, up) && Taken(0xA4, up));
+            Assert.False(Taken(0x82, up));       // went down before we were here
+            Assert.Empty(got);
+            scheduler.Drain();
+            Assert.Equal(["Alt 0", "Alt 83", "done Alt 83", "None 0"], got);
+            Assert.True(Taken(0x83, 0));
+        }
+        scheduler.Drain();
+        Assert.Equal(4, got.Count);              // nothing after the end
+        Assert.False(Taken(0x83, up));
     }
 
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);

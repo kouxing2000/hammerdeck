@@ -18,6 +18,7 @@ local manifest  = require("platform.manifest")
 local triggers  = require("platform.triggers")
 local keyclaims = require("platform.keyclaims")
 local ctxlib    = require("platform.ctx")
+local options   = require("platform.options")
 local json      = require("platform.json")
 local capscan   = require("platform.capscan")
 local i18n      = require("platform.i18n")
@@ -1213,6 +1214,51 @@ function registry.optionChanged(id, key)
     end
 end
 
+-- What the feature itself has against a value its option type allows. A feature that is off
+-- has no ctx, so it gets one for the question; nothing it binds there outlives it.
+local function checkOption(m, key, value)
+    if not m.checkOption then return nil end
+    local ctx, scope = ctxlib.make(m, nil, nil)
+    local ok, why = pcall(m.checkOption, ctx, key, value)
+    scope.teardown()
+    if ok then return why end
+    adapter.log(m.id .. ": checkOption failed: " .. tostring(why))
+    return tostring(why)
+end
+
+--- Give an option a new value, for good; `nil` = back to its default. It takes effect at
+--- once. A value the feature could not use is refused, and the old one stays.
+---@param id string
+---@param key string
+---@param value boolean|number|string|nil
+---@return boolean ok
+---@return string|nil why in words for the user
+function registry.setOption(id, key, value)
+    local m = features[id]
+    assert(m, "no such feature: " .. tostring(id))
+    local o = manifest.optionFor(m, key)
+    assert(o and o.type ~= "secret", "no such option: " .. id .. "." .. tostring(key))
+    if value ~= nil then
+        local why = options.refusal(o, value) or checkOption(m, key, value)
+        if why then
+            adapter.log(id .. ": option " .. key .. " refused: " .. why)
+            return false, why
+        end
+    end
+    adapter.setSetting(optSettingKey(id, key), value)
+    adapter.log(id .. ": option " .. key .. (value == nil and " reset" or " set"))
+    -- One that is on but not running failed to start, maybe over the very value replaced now.
+    if registry.isEnabled(id) and (o.restarts or not bound[id]) then
+        keyclaims.batch(function()
+            unbindFeature(m)
+            bindFeature(m)
+        end)
+    else
+        registry.optionChanged(id, key)
+    end
+    return true
+end
+
 -- Bind every currently-enabled feature. Call once at startup.
 function registry.startAll()
     for _, m in ipairs(registry.all()) do
@@ -1245,7 +1291,7 @@ function buildCommandList(selfId) return view.commandList(selfId) end
 function registry.hyperLegend() return view.hyperLegend() end
 
 -- The whole catalog as the config UI renders it.
-function registry.describe() return view.describe() end
+function registry.describe(withValues) return view.describe(withValues) end
 
 -- For tests / diagnostics: { load = { {source,id?,error}... }, start = { id->err } }.
 function registry.failures()
@@ -1291,6 +1337,7 @@ view.configure({
     isEnabled     = function(id) return registry.isEnabled(id) end,
     triggerFor    = function(m, a) return triggerFor(m, a) end,
     storedTrigger = function(m, a) return storedTrigger(m, a) end,
+    storedOption  = function(m, o) return adapter.getSetting(optSettingKey(m.id, o.key), nil) end,
     startFailures = function() return startFailures end,
     loadFailures  = function() return loadFailures end,
     waiting       = function(m, a) return keyclaims.waiting(fireKey(m, a)) end,

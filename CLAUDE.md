@@ -188,15 +188,21 @@ onto `platform.windows`, which the `window_*` features ride.
   (`KeyAsk.swift`, fed by `registry.enableQuestions` / `rebindQuestion` /
   `swapQuestions` and `rules.keyQuestion`, which only read). Launch, reload, bulk
   enable and MCP have nobody to ask, so the newcomer waits and its row says so (MCP's
-  `set_enabled` also returns a `warning`). The Windows host never asks: its tray
-  reports the wait (`FeatureRow.Unusable`).
+  `set_enabled` also returns a `warning`). On Windows the Settings window asks when a key
+  is changed (`HostRuntime.Holder`); switching something on does not ask, and the wait is
+  reported there and in the tray (`FeatureRow.Unusable`).
   A surface that shows a shortcut as something to press uses `ActionInfo.liveTrigger`.
 - **app/platform/lua/modal.lua** -- modal hotkey groups (enter a keyboard mode:
   bare-key hotkeys live until Escape/exit; banner legend). Pure Lua over
   adapter primitives; reach it via ctx.modal().
 - **app/platform/lua/registry.lua** -- registers features, persists enabled-state +
   option values per id, runs lifecycle (bind trigger / start), scoped teardown.
-  LIFECYCLE ONLY: it decides what IS. Also loads **USER EXTENSIONS**
+  LIFECYCLE ONLY: it decides what IS. `registry.setOption` is the way to change an option
+  for a host that is not the macOS app: it refuses what `platform/options.lua` (by the
+  option's type and range) or the feature's own `checkOption` refuses, stores the rest, and
+  applies it at once -- through `onOptionChange`, or by starting the feature again for an
+  option declared `restarts = true` (read only at start). The macOS Settings store writes
+  options itself and does not go through it yet. Also loads **USER EXTENSIONS**
   (`registry.loadExtensions`, called at boot and inside `reload()`): Lua-only
   features the user keeps in their own folder (the `hammerdeck.extensionsDir`
   setting, picked in Settings > General), laid out exactly like a built-in
@@ -214,7 +220,8 @@ onto `platform.windows`, which the `window_*` features ride.
   `validate_extension` MCP tool -- `reload` proves an extension loads, this
   proves it declared itself honestly.
 - **app/platform/lua/registry_view.lua** -- the registry's READ MODEL: localized
-  names/labels, `describe()` (the whole config-UI payload), the command list, the
+  names/labels, `describe()` (the whole config-UI payload; option values only with
+  `describe(true)`, since the plain one also goes out over MCP), the command list, the
   Hyper legend, the trigger summary. It only DESCRIBES what registry decided;
   nothing here mutates. Dependency direction is registry -> view, never back --
   the view needs live state, so registry injects the accessors via

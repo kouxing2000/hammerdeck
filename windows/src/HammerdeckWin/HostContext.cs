@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Drawing.Drawing2D;
 using HammerdeckWin.Platform;
 using HammerdeckWin.Ui;
 
@@ -28,6 +27,7 @@ internal sealed class HostContext : ApplicationContext
     private readonly FormsPanelHost _panels = new();
     private readonly WebHttp _http;
     private HostRuntime? _runtime;
+    private SettingsForm? _window;
 
     public HostContext(string appDir, string bootFile, StartAtLogin login)
     {
@@ -51,11 +51,13 @@ internal sealed class HostContext : ApplicationContext
         _featuresItem = new ToolStripMenuItem("Features");
         _featuresItem.DropDown.Items.Add("-");   // so that it opens; filled when the menu does
         _widgetItem = new ToolStripMenuItem("Show desktop widget", null, (_, _) => ToggleWidget());
-        _capsItem = new ToolStripMenuItem("Caps Lock as Ctrl+Alt+Shift", null, (_, _) => ToggleCaps());
-        _loginItem = new ToolStripMenuItem("Start at login", null, (_, _) => ToggleStartAtLogin());
+        _capsItem = new ToolStripMenuItem("Caps Lock as Ctrl+Alt+Shift", null, (_, _) => SetCaps(!_platform.CapsIsHyper));
+        _loginItem = new ToolStripMenuItem("Start at login", null, (_, _) => SetStartAtLogin(!_login.Enabled));
         var menu = new ContextMenuStrip();
         menu.Items.Add(new ToolStripMenuItem("Hammerdeck for Windows (preview)") { Enabled = false });
         menu.Items.Add(new ToolStripSeparator());
+        // Bold: what a double-click on the icon does.
+        menu.Items.Add(new ToolStripMenuItem("Settings...", null, (_, _) => OpenSettings()) { Font = new Font(menu.Font, FontStyle.Bold) });
         menu.Items.Add(_featuresItem);
         menu.Items.Add(_widgetItem);
         menu.Items.Add("Open usage folder", null, (_, _) => OpenFolder(UsageDir()));
@@ -75,11 +77,12 @@ internal sealed class HostContext : ApplicationContext
 
         _tray = new NotifyIcon
         {
-            Icon = MakeIcon(),
+            Icon = AppIcon(SystemInformation.SmallIconSize),
             Text = "Hammerdeck",
             ContextMenuStrip = menu,
             Visible = true,
         };
+        _tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenSettings(); };
         _settings.SaveFailed += error =>
         {
             _log.Log($"host: settings.json could not be saved: {error}");
@@ -89,6 +92,30 @@ internal sealed class HostContext : ApplicationContext
         };
 
         Start();
+    }
+
+    private void OpenSettings()
+    {
+        if (_window == null)
+        {
+            _window = new SettingsForm(UiScreen.InUse(), () => _runtime,
+            [
+                new HostSwitch("Start at login", "", () => _login.Enabled, SetStartAtLogin),
+                new HostSwitch("Caps Lock as Ctrl+Alt+Shift", "Hold it and press another key. Tap it twice for the normal Caps Lock.",
+                    () => _platform.CapsIsHyper, SetCaps),
+            ],
+            (showing, pressed) =>
+            {
+                var recorder = new ShortcutRecorder(_scheduler, () => _platform.CapsIsHyper, showing, pressed);
+                _platform.ForgetCaps();   // one that is down now comes up unseen by the other hook
+                return recorder;
+            });
+            _window.Icon = AppIcon(SystemInformation.IconSize);
+            _window.FormClosed += (_, _) => _window = null;
+            _window.Show();
+        }
+        if (_window.WindowState == FormWindowState.Minimized) _window.WindowState = FormWindowState.Normal;
+        _window.Activate();
     }
 
     private void Start()
@@ -135,10 +162,14 @@ internal sealed class HostContext : ApplicationContext
         _settings.Load();   // first: anything saved while stopping must not undo the user's edit
         Stop();
         Start();
+        _window?.Reload();
+        _window?.ReloadGeneral();
     }
 
     private void Quit()
     {
+        _window?.Close();     // hands over what is being typed; it may stay open to refuse that
+        _window?.Dispose();
         Stop();
         _tray.Visible = false;
         _platform.Dispose();
@@ -165,6 +196,7 @@ internal sealed class HostContext : ApplicationContext
     private void ToggleFeature(FeatureRow feature)
     {
         _runtime?.SetEnabled(feature.Id, !feature.Enabled);
+        _window?.Reload();
         var now = _runtime?.Features().FirstOrDefault(f => f.Id == feature.Id);
         if (now is { Problems.Count: > 0 }) ReportProblems([now]);
         // What it does at a fixed time (sleep_schedule) or on a shortcut is said when it is
@@ -176,18 +208,19 @@ internal sealed class HostContext : ApplicationContext
     private void ToggleWidget()
     {
         bool on = _settings.Get(WidgetKey) as bool? ?? true;
-        _settings.Set(WidgetKey, !on);
-        _runtime?.OptionChanged("usage_stats", "showWidget");
+        _runtime?.SetOption("usage_stats", "showWidget", !on);
+        _window?.Reload();
     }
 
-    private void ToggleCaps()
+    private void SetCaps(bool on)
     {
-        _settings.Set(CapsKey, !_platform.CapsIsHyper);
+        _settings.Set(CapsKey, on);
         if (!ApplyCaps()) _settings.Set(CapsKey, false);
         else if (_platform.CapsIsHyper)
             _panels.Notify("Caps Lock is now Ctrl+Alt+Shift", "Hold it and press another key. Tap it twice for the normal Caps Lock.");
         else _panels.Notify("Caps Lock", "It works normally again.");
         _log.Log($"host: Caps Lock as a modifier {(_platform.CapsIsHyper ? "on" : "off")}");
+        _window?.ReloadGeneral();
     }
 
     private bool ApplyCaps()
@@ -205,11 +238,11 @@ internal sealed class HostContext : ApplicationContext
         }
     }
 
-    private void ToggleStartAtLogin()
+    private void SetStartAtLogin(bool on)
     {
         try
         {
-            _login.Set(!_login.Enabled);
+            _login.Set(on);
             _log.Log($"host: start at login {(_login.Enabled ? "on" : "off")}");
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException)
@@ -217,6 +250,7 @@ internal sealed class HostContext : ApplicationContext
             _log.Log($"host: start at login could not be changed: {e.Message}");
             _tray.ShowBalloonTip(5000, "Hammerdeck", "Windows refused to change the startup entry. See Open logs.", ToolTipIcon.Error);
         }
+        _window?.ReloadGeneral();
     }
 
     // Mirrors store.resolveDir for the default and ~ forms; good enough for "open".
@@ -237,19 +271,11 @@ internal sealed class HostContext : ApplicationContext
         Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
     }
 
-    // Three bars, drawn rather than shipped, so the skeleton carries no binary assets.
-    private static Icon MakeIcon()
+    /// <summary>The icon of the macOS app, in the size nearest to this one.</summary>
+    internal static Icon AppIcon(Size size)
     {
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using var brush = new SolidBrush(Color.FromArgb(0x29, 0xB6, 0xF6));
-            g.FillRectangle(brush, 3, 18, 7, 11);
-            g.FillRectangle(brush, 12, 8, 7, 21);
-            g.FillRectangle(brush, 21, 13, 7, 16);
-        }
-        return Icon.FromHandle(bmp.GetHicon());
+        using var file = typeof(HostContext).Assembly.GetManifestResourceStream("Hammerdeck.ico")!;
+        return new Icon(file, size);
     }
 
     protected override void Dispose(bool disposing)

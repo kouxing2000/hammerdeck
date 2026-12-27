@@ -48,6 +48,9 @@ internal sealed class WindowsKeyboard : NativeWindow, IKeyboard, IDisposable
         else base.WndProc(ref m);
     }
 
+    /// <inheritdoc cref="CapsKeys.Reset"/>
+    public void ForgetCaps() => _caps?.Reset();
+
     /// <summary>Caps Lock, held, is Ctrl+Alt+Shift: what the shared Lua's Hyper (⌃⌥⌘) is here.</summary>
     /// <exception cref="Win32Exception">Windows does not let us have it.</exception>
     public bool CapsIsHyper

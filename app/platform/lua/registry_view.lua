@@ -33,6 +33,7 @@ local triggers = require("platform.triggers")
 local ctxlib   = require("platform.ctx")
 local json     = require("platform.json")
 local i18n     = require("platform.i18n")
+local options  = require("platform.options")
 
 local view = {}
 
@@ -42,6 +43,7 @@ local view = {}
 ---@field isEnabled fun(id: string): boolean
 ---@field triggerFor fun(m: table, a: table): table|nil   effective spec (stored or default)
 ---@field storedTrigger fun(m: table, a: table): table|nil user override only, nil if none
+---@field storedOption fun(m: table, o: table): any      the value the user gave an option, nil if none
 ---@field startFailures fun(): table<string, string>      id -> start error
 ---@field loadFailures fun(): table[]                     { source, id?, error }
 ---@field waiting fun(m: table, a: table): table|nil      why this shortcut is not live (keyclaims.waiting)
@@ -386,12 +388,16 @@ end
 -- localized text, options, per-action trigger editors, and self-reported
 -- schedule. Rebuilt on every call, so a locale switch or a rebind is reflected
 -- by re-describing -- never by re-registering.
-function view.describe()
+function view.describe(withValues)
     local startFailures = deps.startFailures()
     local out = {}
     for _, m in ipairs(deps.all()) do
         local opts = {}
         for _, o in ipairs(m.options or {}) do
+            -- Only when asked for: a value can be the user's own text, and this also goes out
+            -- over MCP. A secret is never in here.
+            local stored
+            if withValues and o.type ~= "secret" then stored = deps.storedOption(m, o) end
             opts[#opts + 1] = {
                 key = o.key, type = o.type,
                 label = view.locOptionField(m, o, "label", o.label or o.key),
@@ -404,6 +410,10 @@ function view.describe()
                 preview = o.preview,
                 validate = o.validate, gatedBy = o.gatedBy, valuesFrom = o.valuesFrom,
                 collapsible = o.collapsible,
+                -- What the user made of it (nil: nothing, the default holds), and why that
+                -- cannot be used. setOption never stores such a value; an editor can.
+                stored = stored,
+                problem = stored ~= nil and options.refusal(o, stored) or nil,
             }
         end
         local row = {

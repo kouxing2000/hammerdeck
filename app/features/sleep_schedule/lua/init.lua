@@ -43,6 +43,10 @@ local function isWeekendNight(t)
     return wday == 6 or wday == 7                           -- Friday or Saturday night
 end
 
+local function newState()
+    return { warningShown = false, snoozed = false }
+end
+
 return {
     api         = 1,
     id          = "sleep_schedule",
@@ -78,17 +82,13 @@ return {
     end,
 
     ---@param ctx Ctx
+    onOptionChange = function(ctx, key)
+        if key == "sleepAt" or key == "weekendShiftMin" then ctx.perEnable(newState).reschedule() end
+    end,
+
+    ---@param ctx Ctx
     start = function(ctx)
-        -- Per-enablement state (fresh on every enable).
-        local s = {
-            warningShown = false,
-            snoozed = false,
-            effectiveSleepSecs = nil,   -- overridden when snoozed
-            snoozedUntil = nil,         -- when the snoozed sleep is due (ctx.now() time)
-            lastSecsLeft = nil,         -- detects day rollover
-            banner = nil,
-            warnDialog = nil,
-        }
+        local s = ctx.perEnable(newState)
 
         -- Reading the weekday from the bare clock made the shift EVAPORATE at
         -- midnight: with the defaults (sleepAt 00:30, shift 60) Saturday 23:50
@@ -109,9 +109,10 @@ return {
             return (timeToSecs(ctx.opt("hardCapAt")) + weekendShift()) % 86400
         end
 
+        local bedtime = baseSleepSecs()
         local function effectiveSleepSecs()
             if s.snoozed and s.effectiveSleepSecs then return s.effectiveSleepSecs end
-            return baseSleepSecs()
+            return bedtime
         end
 
         local function secondsUntilSleep()
@@ -136,6 +137,16 @@ return {
             s.snoozedUntil = nil
             dismissBanner()
             dismissWarnDialog()
+        end
+
+        -- A snooze belongs to tonight's bedtime. Editing a different night's shift
+        -- or retyping the same time must leave it in force.
+        function s.reschedule()
+            local target = baseSleepSecs()
+            if target == bedtime then return end
+            bedtime = target
+            s.lastSecsLeft = nil
+            resetState()
         end
 
         local function showCountdown(secsLeft)
@@ -204,6 +215,7 @@ return {
         end
 
         local function check()
+            bedtime = baseSleepSecs()
             local secsLeft = secondsUntilSleep()
 
             -- Day rollover: secsLeft jumped from nearly-zero to nearly-a-day.
@@ -233,6 +245,8 @@ return {
             -- Phase 2: countdown banner.
             if secsLeft <= w2 and secsLeft > CHECK_INTERVAL then
                 showCountdown(secsLeft)
+            elseif secsLeft > w2 then
+                dismissBanner()   -- the user has just moved the time, or this offset
             end
 
             -- Phase 3: sleep. (Re-fires on later ticks if the system refused
@@ -266,7 +280,7 @@ return {
         ctx.onSystemEvent("wake", onWake)
         ctx.onSystemEvent("screenUnlock", onWake)
 
-        ctx.log("started (sleep at " .. formatTime(baseSleepSecs())
+        ctx.log("started (sleep at " .. formatTime(bedtime)
             .. ", hard cap " .. formatTime(hardCapSecs())   -- also: a bad time fails here, not at the warning
             .. (isWeekendNight(ctx.now()) and ", weekend shift" or "") .. ")")
     end,

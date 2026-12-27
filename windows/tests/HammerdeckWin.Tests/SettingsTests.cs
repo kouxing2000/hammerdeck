@@ -10,6 +10,22 @@ public sealed class SettingsTests : IDisposable
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     [Fact]
+    public void What_is_not_ours_stays_in_the_file_as_it_is()
+    {
+        const string theirs = """{"list":[1,{"a":null}],"map":{"x":1.0},"none":null,"big":12345678901234567890}""";
+        File.WriteAllText(File_, theirs);
+        var s = new JsonSettings(File_);
+        Assert.Null(s.Get("map"));
+        s.Set("mine", true);
+        s.Load();
+        s.Set("mine", null);
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(File_));
+        using var before = System.Text.Json.JsonDocument.Parse(theirs);
+        Assert.True(System.Text.Json.JsonElement.DeepEquals(before.RootElement, doc.RootElement), File.ReadAllText(File_));
+        Assert.Contains("12345678901234567890", File.ReadAllText(File_));
+    }
+
+    [Fact]
     public void An_edit_made_while_running_is_read_and_survives_the_next_set()
     {
         var s = new JsonSettings(File_);

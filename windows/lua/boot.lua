@@ -15,6 +15,9 @@ require("loader").install()
 
 local adapter  = require("platform.adapter")
 local registry = require("platform.registry")
+local manifest = require("platform.manifest")
+local options  = require("platform.options")
+local view     = require("platform.registry_view")
 
 require("platform.i18n").configure({ locale = adapter.locale(), log = adapter.log })
 
@@ -23,7 +26,7 @@ local WINDOWS_FEATURES = {
     "sleep_schedule", "usage_stats",
 }
 
--- Started without being asked for. The rest wait for their switch in the tray menu:
+-- Started without being asked for. The rest wait for the user to switch them on:
 -- each changes something the user sees, and sleep_schedule puts the PC to sleep.
 local ON_FROM_THE_START = { "usage_stats" }
 
@@ -33,17 +36,23 @@ local modules = {}
 for i, id in ipairs(WINDOWS_FEATURES) do modules[i] = "features." .. id end
 registry.loadCatalog(modules)
 
--- The hand-edited settings file has no slider enforcing the declared password length.
+-- Where an option differs here.
 for _, feature in ipairs(registry.all()) do
     if feature.id == "password_generator" then
-        for _, option in ipairs(feature.options) do
-            if option.key == "length" then
-                feature.start = function(ctx)
-                    local n = ctx.opt("length")
-                    assert(type(n) == "number" and math.tointeger(n) and n >= option.min and n <= option.max,
-                        "Password length must be a whole number from 8 to 128.")
-                end
-            end
+        -- settings.json can be edited by hand, and a length that is not one would only show
+        -- when the shortcut is pressed.
+        local length = assert(manifest.optionFor(feature, "length"))
+        feature.start = function(ctx)
+            local why = options.refusal(length, ctx.opt("length"))
+            if why then error(view.locOptionField(feature, length, "label", length.label) .. ": " .. why, 0) end
+        end
+    elseif feature.id == "usage_stats" then
+        -- registry.setOption applies a new folder at once, so there is nothing to restart.
+        manifest.optionFor(feature, "dir").hint = nil
+        -- No browser is read here (windows/README.md, "Not done yet").
+        for i = #feature.options, 1, -1 do
+            local key = feature.options[i].key
+            if key == "trackChromeSite" or key == "trackSafariSite" then table.remove(feature.options, i) end
         end
     end
 end

@@ -158,17 +158,31 @@ public sealed class LuaHost : IDisposable
     }
 
     /// <summary>Call <c>table[field](args...)</c> for a table held by ref; returns the first result.</summary>
-    public object? CallField(int tableRef, string field, params object?[] args)
+    public object? CallField(int tableRef, string field, params object?[] args) =>
+        CallField(tableRef, field, 1, args) is [var first] ? first : null;
+
+    /// <summary>The same for a function with more than one result. Null when it raised, which is
+    /// logged.</summary>
+    public object?[]? CallField(int tableRef, string field, int results, object?[] args)
     {
         if (_disposed) return null;
         _l.RawGetInteger(LuaRegistry.Index, tableRef);
         _l.GetField(-1, field);
         _l.Remove(-2);
         foreach (var a in args) Push(_l, a, 0);
-        if (!PCall(args.Length, 1, field + "()")) return null;
-        var v = ToValue(_l, -1, 0, refFunctions: false);
-        _l.Pop(1);
-        return v;
+        if (!PCall(args.Length, results, field + "()")) return null;
+        var values = Enumerable.Range(0, results).Select(i => ToValue(_l, i - results, 0, refFunctions: false)).ToArray();
+        _l.Pop(results);
+        return values;
+    }
+
+    /// <summary>A registry ref to a loaded Lua module ("platform.keyclaims").</summary>
+    public int Module(string name)
+    {
+        _l.GetGlobal("require");
+        _l.PushString(name);
+        if (!PCall(1, 1, "require " + name)) throw new InvalidOperationException(LastError);
+        return _l.Ref(LuaRegistry.Index);
     }
 
     /// <summary>Evaluate a chunk and return its first result (tests, diagnostics).</summary>

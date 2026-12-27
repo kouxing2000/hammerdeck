@@ -459,8 +459,8 @@ return {
 
     options = {
         { key = "dir", type = "string", default = "~/.computer-usage",
-          collapsible = true,
-          label = "Storage folder (~ allowed; restart to apply)" },
+          collapsible = true, restarts = true,
+          label = "Storage folder (~ allowed)", hint = "Restart to apply." },
         { key = "trackChromeSite", type = "bool", default = false,
           label = "Record which website you're on in Chrome (domain only, e.g. github.com; off by default, incognito never recorded)" },
         { key = "trackSafariSite", type = "bool", default = false,

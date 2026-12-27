@@ -56,8 +56,8 @@ end
 --     pcall it -- without this an action would crash on a bad custom pattern;
 --   * "*t"/"!*t" return a TABLE we cannot type.
 -- Returns the string, or (nil, human-readable reason). This is the single
--- validator both the action and the Settings "Preview" button go through, so a
--- preview can never disagree with what typing actually produces.
+-- validator the action, the Settings "Preview" button and checkOption go through, so
+-- they can never disagree with what typing actually produces.
 ---@param ctx Ctx
 local function formatNow(ctx, fmt, when)
     local ok, res = pcall(os.date, fmt, when)
@@ -103,6 +103,13 @@ return {
           label = "Custom format (strftime)", actionLabel = "Preview",
           hint = "Used when Format is Custom. e.g. %Y/%m/%d %H:%M -- see strftime." },
     },
+
+    ---@param ctx Ctx
+    checkOption = function(ctx, key, value)
+        if key ~= "customFormat" or value == "" then return nil end
+        local _, err = formatNow(ctx, value, ctx.now())
+        return err
+    end,
 
     -- Settings "Preview" button on the Custom format field: the validator. It
     -- formats the current time with the entered pattern via the SAME formatNow

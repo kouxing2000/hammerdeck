@@ -9,12 +9,18 @@
     <AssemblyName>Hammerdeck</AssemblyName>
     <RootNamespace>HammerdeckWin</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <!-- Made from design/AppIcon.png by windows/tools/make-icon.ps1. -->
+    <ApplicationIcon>Hammerdeck.ico</ApplicationIcon>
     <!-- KeraLua ships lua54.dll for win-x64 only. -->
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="KeraLua" Version="1.4.11" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Hammerdeck.ico" LogicalName="Hammerdeck.ico" />
   </ItemGroup>
 
   <ItemGroup>
