@@ -142,6 +142,30 @@ public sealed class SettingsWindowTests : IDisposable
     }
 
     [Fact]
+    public void Reset_checks_the_default_even_when_the_feature_is_off()
+    {
+        Assert.False(Row("insert_datetime").Enabled);
+        Assert.Null(_rt.SetShortcut("insert_datetime", "main", new Shortcut(Modifiers.Alt, 'J'), take: false));
+        Keyboard.TakenByOthers.Add((Hyper, 'D'));
+        Assert.Equal("Ctrl+Alt+Shift+D cannot be used: another program already uses it",
+            _rt.SetShortcut("insert_datetime", "main", null, take: false));
+        Assert.Equal("Alt+J", Action("insert_datetime").Keys);
+    }
+
+    [Fact]
+    public void A_feature_that_failed_to_start_still_checks_new_keys()
+    {
+        _settings.Set("hammerdeck.opt.password_generator.length", 500L);
+        _rt.SetEnabled("password_generator", true);
+        Assert.True(Row("password_generator").Enabled);
+        Assert.NotNull(Row("password_generator").Error);
+        Keyboard.TakenByOthers.Add((Modifiers.Alt, 'D'));
+        Assert.Equal("Alt+D cannot be used: another program already uses it",
+            _rt.SetShortcut("password_generator", "main", new Shortcut(Modifiers.Alt, 'D'), take: false));
+        Assert.Equal("Ctrl+Alt+Shift+P", Action("password_generator").Keys);
+    }
+
+    [Fact]
     public void Keys_of_another_feature_are_given_only_when_asked_for()
     {
         _rt.SetEnabled("insert_datetime", true);
@@ -308,6 +332,29 @@ public sealed class SettingsWindowTests : IDisposable
         Assert.False(Says(form, "Still using"));
     });
 
+    [Fact]
+    public void Preview_does_not_show_the_saved_format_after_a_refusal() => OnWindow(form =>
+    {
+        _rt.SetEnabled("insert_datetime", true);
+        Assert.Null(_rt.SetOption("insert_datetime", "customFormat", "saved"));
+        Open(form, "insert_datetime");
+        var label = Option("insert_datetime", "customFormat").Label;
+        var box = Find<TextBox>(form, label);
+        var preview = Find<Button>(form, "Preview: " + label);
+        form.ActiveControl = box;
+        box.Text = "%Q";
+        form.ActiveControl = preview;
+        Assert.True(Says(form, "Invalid format"));
+        Click(form, "Preview: " + label);
+        Assert.DoesNotContain(_panels.Alerts, alert => alert.Contains("saved"));
+
+        form.ActiveControl = box;
+        box.Text = "corrected";
+        form.ActiveControl = preview;
+        Click(form, "Preview: " + label);
+        Assert.Contains("Preview:  corrected", _panels.Alerts);
+    });
+
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
 
     [Fact]
@@ -427,6 +474,27 @@ public sealed class SettingsWindowTests : IDisposable
         Click(form, "Change " + label);
         Open(form, null);                     // walked away from it
         Assert.Null(_pressed);
+    });
+
+    [Fact]
+    public void Reload_cancels_a_shortcut_question_when_the_holder_changes() => OnWindow(form =>
+    {
+        _rt.SetEnabled("insert_datetime", true);
+        _rt.SetEnabled("password_generator", true);
+        Open(form, "insert_datetime");
+        Click(form, "Change Insert Date/Time");
+        _pressed!(Hyper, 'P');
+        var use = Find<Button>(form, "Use it here: Insert Date/Time");
+        Assert.True(Says(form, "Password Generator has Ctrl+Alt+Shift+P."));
+
+        _rt.SetEnabled("password_generator", false);
+        _rt.SetEnabled("plain_paste", true);
+        Assert.Null(_rt.SetShortcut("plain_paste", "main", new Shortcut(Hyper, 'P'), take: false));
+        form.Reload();
+        use.PerformClick();
+        Assert.Equal("Ctrl+Alt+Shift+D", Action("insert_datetime").Keys);
+        Assert.False(use.Visible);
+        Assert.False(Says(form, "Password Generator has"));
     });
 
     [Theory]

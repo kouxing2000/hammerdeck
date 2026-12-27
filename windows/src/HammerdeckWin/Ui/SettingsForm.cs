@@ -349,7 +349,8 @@ internal sealed class SettingsForm : Form
             var button = Button(option.Button, option.Button + ": " + option.Label);
             button.Click += (_, _) =>
             {
-                if (Commit() && _runtime()?.RunOptionAction(id, option.Key) is string why) note.Say(why);
+                if (Commit() && field is not { Refused: true } && _runtime()?.RunOptionAction(id, option.Key) is string why)
+                    note.Say(why);
             };
             AddRow(rows, 2, (new Label { AutoSize = true }, 1), (button, 2));
             button.Anchor = AnchorStyles.Left;
@@ -486,6 +487,7 @@ internal sealed class SettingsForm : Form
         {
             var before = now;
             now = f.Actions.First(a => a.Id == action.Id);
+            asking = false;   // the tray may have handed the keys to a different feature
             if (now != before) refused = null;
             Show();
         });

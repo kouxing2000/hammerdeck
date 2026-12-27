@@ -67,16 +67,20 @@ public sealed class HostRuntime : IDisposable
     /// </summary>
     public string? SetShortcut(string featureId, string actionId, Shortcut? keys, bool take)
     {
-        if (keys == null) return Try(_registry, "clearTrigger", featureId, actionId, take);
-        if (KeyNames.WhyNoShortcut(keys.Modifiers, keys.Key) is string why) return why;
-        // A feature that is off registers nothing, so nobody would notice that another program
-        // has the keys.
-        if (!_keyboard.IsOurs(keys.Modifiers, keys.Key) && !Features().Any(f => f.Id == featureId && f.Enabled))
+        if (keys != null && KeyNames.WhyNoShortcut(keys.Modifiers, keys.Key) is string why) return why;
+        // Only a running feature registers the keys before Lua saves the change.
+        var feature = Features().FirstOrDefault(f => f.Id == featureId);
+        if (feature is not { Enabled: true, Error: null })
         {
-            try { _keyboard.Register(keys.Modifiers, keys.Key, () => { }).Dispose(); }
-            catch (InvalidOperationException e) { return Native.ShortcutRefused(keys.Text, e.Message); }
+            var target = keys ?? feature?.Actions.FirstOrDefault(a => a.Id == actionId)?.DefaultShortcut;
+            if (target != null && !_keyboard.IsOurs(target.Modifiers, target.Key))
+            {
+                try { _keyboard.Register(target.Modifiers, target.Key, () => { }).Dispose(); }
+                catch (InvalidOperationException e) { return Native.ShortcutRefused(target.Text, e.Message); }
+            }
         }
-        return Try(_registry, "setTrigger", featureId, actionId, keys.Spec, take);
+        return keys == null ? Try(_registry, "clearTrigger", featureId, actionId, take)
+            : Try(_registry, "setTrigger", featureId, actionId, keys.Spec, take);
     }
 
     /// <summary>Who would lose these keys if this action got them (null: its default ones), as a
@@ -147,7 +151,7 @@ public sealed record OptionRow(string Key, string Type, string Label, string Hin
 /// <param name="Claim">With a problem that <see cref="HostRuntime.TakeShortcut"/> may solve.</param>
 /// <param name="HeldByUs">It is another action of ours that has the keys.</param>
 public sealed record ActionRow(string Id, string Label, string? Keys, string? Automatic, bool Changed, string? Problem,
-    string? Claim, bool HeldByUs);
+    string? Claim, bool HeldByUs, Shortcut? DefaultShortcut);
 
 /// <param name="Error">Why it is not running.</param>
 /// <param name="Times">The fixed times it acts at ("00:30", what happens), from its own schedule.</param>
@@ -226,13 +230,16 @@ public sealed partial record FeatureRow(string Id, string Name, string Descripti
     {
         var trigger = a.GetValueOrDefault("trigger") as IReadOnlyDictionary<string, object?>;
         var keys = Keys(trigger);
+        var original = a.GetValueOrDefault("defaultTrigger") as IReadOnlyDictionary<string, object?>;
         var wait = a.GetValueOrDefault("waiting") as IReadOnlyDictionary<string, object?>;
         bool ours = wait != null && wait.GetValueOrDefault("err") == null;
         return new ActionRow(Str(a, "id"), Str(a, "label"), keys,
             trigger != null && Str(trigger, "type") is not ("hotkey" or "chord") ? Str(a, "triggerDesc") : null,
-            a.GetValueOrDefault("triggerOverridden") is true && keys != Keys(a.GetValueOrDefault("defaultTrigger")),
+            a.GetValueOrDefault("triggerOverridden") is true && keys != Keys(original),
             ours ? Native.ShortcutRefused(keys ?? "", Str(wait!, "by") + " has it") : Waiting(a),
-            wait?.GetValueOrDefault("claim") as string, ours);
+            wait?.GetValueOrDefault("claim") as string, ours,
+            original != null && Str(original, "type") == "hotkey"
+                ? new Shortcut(KeyNames.ParseModifiers(Names(original, "mods")), KeyNames.ParseKey(Str(original, "key"))) : null);
     }
 
     // A trigger as triggers.lua stores it. Null for one that is not a shortcut (a schedule, an

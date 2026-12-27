@@ -65,6 +65,22 @@ return {
         ok(fake.actions.sleep >= 1, "a school night sleeps at the unshifted 00:30")
 
         registry.setEnabled("sleep_schedule", false)
+        for _, edit in ipairs({ { "weekendShiftMin", 30 }, { "sleepAt", "0:30" } }) do
+            fake.actions.sleep = 0
+            pinTo(fake, 2026, 8, 31, 0, 23)
+            registry.setEnabled("sleep_schedule", true)
+            fake.fireTimers("every", CHECK)
+            local warning = assert(fake.openDialog())
+            warning.choose(warning.actions[2])
+            ok(registry.setOption("sleep_schedule", edit[1], edit[2]), "accepted " .. edit[1])
+            pinTo(fake, 2026, 8, 31, 0, 29, 55)
+            fake.fireTimers("every", CHECK)
+            ok(fake.actions.sleep == 0, edit[1] .. " did not change tonight's bedtime or cancel the snooze")
+            pinTo(fake, 2026, 8, 31, 0, 44, 55)
+            fake.fireTimers("every", CHECK)
+            ok(fake.actions.sleep == 1, "sleep at the snoozed time after editing " .. edit[1])
+            registry.setEnabled("sleep_schedule", false)
+        end
         ok(registry.liveHandleCount() == 0 and fake.liveHandles == 0, "clean after the weekend case")
     end,
 }
