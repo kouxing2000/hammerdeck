@@ -11,8 +11,8 @@ app/features/*/lua  ->  registry / ctx  ->  adapter.lua  ->  native.*  ->  OS
 ```
 
 The Windows host runs the features listed under [Features](#features). `usage_stats`
-(per-app focus time and sessions, written to the same daily CSVs as on macOS in
-`~/.computer-usage/YYYY-MM/`, plus the desktop widget) is on from the start; the others
+(per-app focus time, sessions and active stretches, written to the same daily CSVs as on
+macOS in `~/.computer-usage/YYYY-MM/`, plus the desktop widget) is on from the start; the others
 wait for their switch in the tray menu.
 
 ## Install

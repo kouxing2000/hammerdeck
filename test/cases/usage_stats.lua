@@ -237,11 +237,14 @@ return {
         local sessions = prefix .. oldMonth .. "-15.csv"
         local other = prefix .. oldMonth .. "-16.csv"
         fake.files[sessions] = "wake_time,sleep_time,duration_min\n09:00:00,10:00:00,60\n"
+        local active = prefix .. oldMonth .. "-15-active.csv"
+        fake.files[active] = "start_utc,end_utc\n2026-01-15T17:00:00Z,2026-01-15T18:00:00Z\n"
         fake.files[other] = "account,amount\nOther,100\n"
         fake.files[prefix .. "letter.txt"] = "keep"
         fake.settings["hammerdeck.opt.usage_stats.keepMonths"] = 2
         fake.fireTimers("every", 600)   -- flush cadence runs the daily sweep
-        ok(not fake.files[oldFile] and not fake.files[sessions], "both expired usage CSV types are swept")
+        ok(not fake.files[oldFile] and not fake.files[sessions] and not fake.files[active],
+            "all three expired usage CSV types are swept")
         ok(fake.files[other] and fake.files[prefix .. "letter.txt"] == "keep",
             "same-name CSV with another header and unrelated documents survive")
         ok(fake.files[appsCsv] ~= nil, "the current month survives the sweep")

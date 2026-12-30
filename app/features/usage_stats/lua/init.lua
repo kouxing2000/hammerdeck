@@ -5,6 +5,7 @@
 -- HTML/webview):
 --   <dir>/YYYY-MM/YYYY-MM-DD.csv        sessions (wake,sleep,minutes)
 --   <dir>/YYYY-MM/YYYY-MM-DD-apps.csv   per-app focus time (seconds)
+--   <dir>/YYYY-MM/YYYY-MM-DD-active.csv when that time was (start,end in UTC)
 --
 -- <dir> is the `dir` option (default ~/.computer-usage): a user-owned,
 -- app-name-neutral home, NOT under Application Support -- this is a personal
@@ -26,6 +27,12 @@
 -- enabling it may record Private Browsing domains. A 30s poll splits the accrual
 -- when the context changes mid-app (tab switch, project switch).
 --
+-- The active file holds the stretches the app times are made of, with no app named. App
+-- times alone cannot say whether two computers were in use at the same moment; whoever
+-- adds up more than one merges the stretches first, so a minute counts once. A pause of a
+-- second or two at a flush cuts a stretch, as it comes off the app times too, so a row is
+-- not a whole sitting: count breaks only after bridging the small gaps.
+--
 -- Deliberate departures from the donor: no git auto-commit of the data dir
 -- (plain CSVs; commit yourself if you want history), and the storage root is a
 -- configurable, app-name-neutral folder (default ~/.computer-usage) instead of
@@ -41,6 +48,7 @@ local MIN_SESSION_SECONDS = 30        -- ignore rapid wake/sleep blips
 local MIN_ENTRY_SECONDS   = 30        -- drop sub-30s apps from the CSV
 local APPS_HEADER = "app,context,seconds"
 local SESSIONS_HEADER = "wake_time,sleep_time,duration_min"
+local ACTIVE_HEADER = "start_utc,end_utc"
 local TOP_APPS            = 5         -- widget shows this many rows
 local TOP_CONTEXTS        = 3         -- context sub-rows per app (donor)
 local IDLE_POLL_SKIP      = 5 * 60    -- skip context polling while idle
@@ -82,7 +90,8 @@ local function start(ctx)
         widget   = nil,   -- live desktop widget handle (when shown)
         ctxGen   = {},     -- app -> newest issued context-read id (drops stale answers)
         unsavedDays = {},  -- past date -> its appTime, when its last write failed
-        sessionRows = {},  -- { day, line } session rows not on disk yet
+        spans    = {},     -- { from, to } active stretches since the last write
+        rows     = {},     -- { day, path, header, line } session and active rows not on disk yet
     }
     shared.st = st
 
@@ -139,6 +148,7 @@ local function start(ctx)
     local function monthDir(d)    return store.monthDir(base, d) end
     local function appsPath(d)    return store.appsPath(base, d) end
     local function sessionsPath(d) return store.sessionsPath(base, d) end
+    local function activePath(d)  return store.activePath(base, d) end
 
     -- Move elapsed time onto the current app+context, minus the trailing
     -- idle stretch.
@@ -160,6 +170,14 @@ local function start(ctx)
         if idle >= elapsed then return end        -- idle the whole interval
         local key = st.curApp .. "\t" .. (st.curCtx or "")
         st.appTime[key] = (st.appTime[key] or 0) + (elapsed - idle)
+        -- The same time as a stretch: up to the last input, to the nearest second.
+        local from, to = now - elapsed, math.floor(now - idle + 0.5)
+        local last = st.spans[#st.spans]
+        if last and last.to == from then
+            last.to = to
+        elseif to > from then
+            st.spans[#st.spans + 1] = { from = from, to = to }
+        end
     end
 
     -- A write can fail now and work later: on Windows a CSV open in Excel is locked,
@@ -186,24 +204,40 @@ local function start(ctx)
         return false
     end
 
-    local function appendSession(day, line)
-        local path = sessionsPath(day)
-        ctx.mkdir(monthDir(day))
-        if not ctx.fileExists(path) and not ctx.fileAppend(path, SESSIONS_HEADER) then
+    local function appendRow(r)
+        ctx.mkdir(monthDir(r.day))
+        if not ctx.fileExists(r.path) and not ctx.fileAppend(r.path, r.header) then
             return false
         end
-        return ctx.fileAppend(path, line)
+        return ctx.fileAppend(r.path, r.line)
     end
 
-    -- Append the queued session rows, oldest first; true when none is left.
-    local function saveSessions()
-        local left = {}
-        for _, r in ipairs(st.sessionRows) do
-            if not appendSession(r.day, r.line) then left[#left + 1] = r end
+    -- Append the queued session rows and the active stretches so far, oldest first; true
+    -- when none is left. A stretch still going on is written up to now and goes on as the
+    -- next row, so a crash loses no more of it than of the app times.
+    local function saveRows()
+        for _, s in ipairs(st.spans) do
+            for _, part in ipairs(store.splitByDay(s.from, s.to)) do
+                local day = dateStr(part.from)
+                st.rows[#st.rows + 1] = {
+                    day = day, path = activePath(day), header = ACTIVE_HEADER,
+                    line = store.utcStamp(part.from) .. "," .. store.utcStamp(part.to),
+                }
+            end
         end
-        st.sessionRows = left
+        st.spans = {}
+        -- A file that refused one row is left for the next flush: with the folder's drive
+        -- unplugged for hours, trying every row would be hundreds of failing calls.
+        local left, refused = {}, {}
+        for _, r in ipairs(st.rows) do
+            if refused[r.path] or not appendRow(r) then
+                refused[r.path] = true
+                left[#left + 1] = r
+            end
+        end
+        st.rows = left
         if #left == 0 then return true end
-        ctx.log("could not write " .. #left .. " session(s); keeping them for the next flush")
+        ctx.log("could not write " .. #left .. " session or active row(s); keeping them for the next flush")
         return false
     end
 
@@ -214,7 +248,7 @@ local function start(ctx)
                 st.dayCache[d] = nil     -- its total was read while the file was behind
             end
         end
-        if #st.sessionRows > 0 then saveSessions() end
+        saveRows()
     end
 
     -- At midnight, save the old day's pending time before resetting.
@@ -314,6 +348,7 @@ local function start(ctx)
                 local date = string.format("%s-%02d", ym, day)
                 headers[date .. ".csv"] = SESSIONS_HEADER
                 headers[date .. "-apps.csv"] = APPS_HEADER
+                headers[date .. "-active.csv"] = ACTIVE_HEADER
             end
             ctx.removeSubdir(base, ym, headers)
         end
@@ -405,12 +440,12 @@ local function start(ctx)
         local sessionDay = dateStr(now - dur)
         rollover()
         local minutes = math.floor(dur / 60 + 0.5)
-        st.sessionRows[#st.sessionRows + 1] = {
-            day = sessionDay,
+        st.rows[#st.rows + 1] = {
+            day = sessionDay, path = sessionsPath(sessionDay), header = SESSIONS_HEADER,
             line = os.date("%H:%M:%S", now - dur) .. "," .. os.date("%H:%M:%S", now)
                 .. "," .. minutes,
         }
-        local saved = saveSessions()
+        local saved = saveRows()
         -- Still st.appDate: the accumulator holds only post-rollover time.
         writeApps(st.appDate, st.appTime)
         if saved then ctx.log("session recorded (" .. minutes .. " min)") end

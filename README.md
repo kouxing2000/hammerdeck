@@ -72,7 +72,7 @@ A feature ships **off** unless its row says *on by default* -- those work from a
 
 - **Confirm Shortcut Presses** *(on by default)* -- When you fire a feature with a hotkey or chord, briefly flash which action ran -- a quiet, single-slot chip (glyph + name, top-center) that fades on its own. Confirms the press registered and, if you reached for the wrong shortcut, shows what you actually triggered. Automated triggers use the separate notification instead.
 - **Notify on Automated Run** *(on by default)* -- Show a brief on-screen notification naming a feature when one of its actions fires from an AUTOMATED trigger -- a schedule or a system event (sleep/wake/screen lock/...). Lets you see what ran while you were away. Manual shortcuts (hotkeys, chords) and menubar runs never notify -- you started those yourself.
-- **Usage Stats** -- Tracks wake/sleep sessions and per-app focus time to daily CSV files (idle time excluded), with an optional desktop widget. <sub>Reaches: reads browser tabs, reads/writes files.</sub>
+- **Usage Stats** -- Tracks wake/sleep sessions, per-app focus time and when you were active to daily CSV files (idle time excluded), with an optional desktop widget. <sub>Reaches: reads browser tabs, reads/writes files.</sub>
 
 ### Switching & Search
 

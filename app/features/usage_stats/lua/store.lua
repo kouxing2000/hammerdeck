@@ -8,6 +8,7 @@
 -- Layout (under the resolved storage root `base`):
 --   <base>/YYYY-MM/YYYY-MM-DD.csv        sessions (wake_time,sleep_time,duration_min)
 --   <base>/YYYY-MM/YYYY-MM-DD-apps.csv   per-app focus seconds (app,context,seconds)
+--   <base>/YYYY-MM/YYYY-MM-DD-active.csv when the user was active (start_utc,end_utc)
 --
 -- PURE LEAF MODULE: no require of any stateful platform module (adapter / ctx /
 -- registry). File IO is INJECTED -- callers pass a `read(path)` closure (the
@@ -146,6 +147,31 @@ end
 function M.monthDir(base, d) return base .. "/" .. d:sub(1, 7) end
 function M.appsPath(base, d) return M.monthDir(base, d) .. "/" .. d .. "-apps.csv" end
 function M.sessionsPath(base, d) return M.monthDir(base, d) .. "/" .. d .. ".csv" end
+function M.activePath(base, d) return M.monthDir(base, d) .. "/" .. d .. "-active.csv" end
+
+-- UTC, unlike the session rows' local clock: these stretches are compared between
+-- computers, and a local time names two moments on the day the clocks go back.
+---@param t integer  epoch seconds
+---@return string
+function M.utcStamp(t) return os.date("!%Y-%m-%dT%H:%M:%SZ", t) --[[@as string]] end
+
+--- The stretch [from, to) cut at each local midnight, so a day's file holds that day only.
+---@param from integer  epoch seconds
+---@param to integer    epoch seconds
+---@return {from: integer, to: integer}[]
+function M.splitByDay(from, to)
+    local parts = {}
+    while from < to do
+        local d = os.date("*t", from) --[[@as osdate]]
+        local midnight = os.time({ year = d.year, month = d.month, day = d.day + 1, hour = 0 })
+        -- Where the clocks change AT midnight, that midnight does not exist and os.time may
+        -- answer an earlier moment; the rest then stays whole instead of looping.
+        local stop = midnight > from and math.min(to, midnight) or to
+        parts[#parts + 1] = { from = from, to = stop }
+        from = stop
+    end
+    return parts
+end
 
 -- Total focus seconds recorded for a day, scanned straight from the apps CSV's
 -- trailing integer column (cheap; no full row parse). `read` is the injected
