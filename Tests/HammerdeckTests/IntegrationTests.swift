@@ -756,8 +756,8 @@ final class IntegrationTests: XCTestCase {
             + "(this is ALSO what a typo'd archetype or sample name looks like, since "
             + "an unresolved name deliberately falls back to no preview rather than to "
             + "a wrong one -- check the names against FeatureArchetype.of and the "
-            + "sample type's `named(_:)`). If there is truly nothing to show, add the "
-            + "id to previewExempt with a reason: \(missing)")
+            + "sample type's `named(_:)`). If there is truly nothing to show, ask the "
+            + "user; on their yes, add the id to previewExempt with a reason: \(missing)")
     }
 
     /// Each action of a multi-action feature gets its own preview in the trigger

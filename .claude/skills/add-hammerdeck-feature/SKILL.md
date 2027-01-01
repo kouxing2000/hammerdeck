@@ -355,7 +355,8 @@ Choose one:
    NOT a bare `.none`: `testEveryGalleryFeatureHasAPreview` in
    `Tests/HammerdeckTests/IntegrationTests.swift` reads the live catalog and fails on
    any non-exempt feature that falls to `.none`. You must ALSO add the id to that
-   test's `previewExempt` set **with a reason**. The set is empty today, on purpose --
+   test's `previewExempt` set **with a reason**, and only after the user says yes to
+   the exemption. The set is empty today, on purpose --
    every shipped feature earns a preview, so treat this as the rare exception it is.
 
 Per-option toggle preview cards (`preview = "token"` on an option, rendered by
@@ -446,8 +447,8 @@ Settings window.
 - [ ] LuaLS `---@` annotations on cross-file shapes; `__jsontype` if it crosses the bridge
 - [ ] `test/cases/<id>.lua` -- hermetic, order-independent, covers edge cases
 - [ ] `Package.swift` `exclude`/`sources` updated; `gen-readme-features.py` re-run
-- [ ] `preview` declared in feature.json (or exempted in `previewExempt` WITH a
-      reason -- resolving to `.none` fails CI, and so does a typo'd archetype/sample)
+- [ ] `preview` declared in feature.json (or, on the user's yes, exempted in `previewExempt`
+      WITH a reason -- resolving to `.none` fails CI, and so does a typo'd archetype/sample)
 - [ ] permanent `ctx.log` decision traces in place
 - [ ] `lua test/run.lua` + `scripts/test-lua.sh` green; `swift build` clean
 - [ ] `scripts/test-swift.sh` green -- REQUIRED even for a pure-Lua feature
