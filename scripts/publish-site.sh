@@ -314,6 +314,16 @@ for page in "$ROOT"/site/*.html; do
   [[ "$(basename "$page")" == index.html ]] || cp "$page" "$STAGE/"
 done
 echo "    static pages: $(find "$STAGE" -maxdepth 1 -name '*.html' ! -name index.html | wc -l | tr -d ' ') file(s)"
+# What search engines and AI crawlers ask for first. Listed from the staged
+# pages' own canonical links, so a new page is in the sitemap without an edit.
+{
+  echo '<?xml version="1.0" encoding="UTF-8"?>'
+  echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+  sed -n 's|.*<link rel="canonical" href="\([^"]*\)".*|  <url><loc>\1</loc></url>|p' "$STAGE"/*.html
+  echo '</urlset>'
+} > "$STAGE/sitemap.xml"
+printf 'User-agent: *\nAllow: /\n\nSitemap: %s/sitemap.xml\n' "$SITE_HOST" > "$STAGE/robots.txt"
+echo "    sitemap: $(grep -c '<loc>' "$STAGE/sitemap.xml") of $(find "$STAGE" -maxdepth 1 -name '*.html' | wc -l | tr -d ' ') page(s)"
 }
 
 # Refuse while a publish.yml run is queued or in flight. --page-only re-serves
